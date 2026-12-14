@@ -497,8 +497,4 @@
     <string name="vm_update_zip_success">«%1$s» از ZIP به‌روز شد</string>
     <string name="vm_update_zip_failed_restored">به‌روزرسانی ناموفق بود؛ فایل‌های قبلی بازیابی شدند. %1$s</string>
     <string name="vm_update_zip_failed_keep_backup">به‌روزرسانی ناموفق و بازیابی ناقص بود. دادهٔ بازیابی نگه داشته شد. %1$s</string>
-
-    <string name="agent_provider_removed">پروایدر حذف شد</string>
-    <string name="agent_provider_remove">حذف این پروایدر</string>
-    <string name="build_release">ریلیز</string>
 </resources>
