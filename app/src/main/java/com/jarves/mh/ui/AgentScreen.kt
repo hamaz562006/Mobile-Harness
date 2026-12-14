@@ -194,6 +194,7 @@ fun AgentScreen(
     onAddApiKey: (ProviderKind, String, String) -> List<ApiKeyInfo>,
     onActivateApiKey: (ProviderKind, String) -> List<ApiKeyInfo>,
     onRemoveApiKey: (ProviderKind, String) -> List<ApiKeyInfo>,
+    onClearProviderKind: (ProviderKind) -> Unit = {},
     onSelectAgent: (AgentKind) -> Unit = {},
     onInstallAgent: (AgentKind) -> Unit = {},
     onCheckAgentUpdates: () -> Unit = {},
@@ -1092,6 +1093,7 @@ fun AgentScreen(
                             status = context.getString(R.string.st_active_key_changed_for, context.getString(selectedKind.titleRes()))
                             statusOk = true
                         },
+                        onClearProvider = { onClearProviderKind(selectedKind) },
                         onRemoveKey = { keyId ->
                             savedKeys = onRemoveApiKey(selectedKind, keyId)
                             apiKey = getSavedApiKey(selectedKind)
@@ -1642,6 +1644,7 @@ private fun AgentProviderCard(
     onAddKey: () -> Unit,
     onActivateKey: (String) -> Unit,
     onRemoveKey: (String) -> Unit,
+    onClearProvider: () -> Unit = {},
     onOpenModelSheet: () -> Unit,
     onDiscover: () -> Unit,
     onValidate: () -> Unit,
@@ -1680,15 +1683,21 @@ private fun AgentProviderCard(
                 lineHeight = 16.sp,
             )
             Spacer(Modifier.height(6.dp))
+            val realConfigured = configuredProviderKinds.filter { it != ProviderKind.FREE_MODELS }
             Text(
                 stringResource(
                     R.string.agent_provider_configured_count,
-                    (configuredProviderKinds + selectedKind + setOf(ProviderKind.FREE_MODELS)).size,
+                    realConfigured.size,
                 ),
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.primary,
             )
+            if (selectedKind != ProviderKind.FREE_MODELS && selectedKind in configuredProviderKinds) {
+                TextButton(onClick = onClearProvider) {
+                    Text(stringResource(R.string.agent_provider_remove), color = MaterialTheme.colorScheme.error)
+                }
+            }
             Spacer(Modifier.height(4.dp))
             Text(
                 stringResource(R.string.agent_provider_switch_hint, stringResource(selectedKind.titleRes())),

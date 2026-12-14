@@ -4,7 +4,7 @@ import org.json.JSONObject
 import java.io.File
 
 enum class AndroidBuildPhase { IDLE, PREPARING, BUILDING, CANCELLING, SUCCEEDED, FAILED, CANCELLED }
-enum class AndroidAction { NONE, BUILD, FORCE_BUILD, INSTALL, RUN, BUILD_AND_RUN, CLEAN }
+enum class AndroidAction { NONE, BUILD, FORCE_BUILD, BUILD_RELEASE, INSTALL, RUN, BUILD_AND_RUN, CLEAN }
 enum class AndroidBuildStage {
     IDLE, PREPARING, RESOLVING, COMPILING, RESOURCES, PACKAGING, FINDING_APK,
     INSTALLING, LAUNCHING, COMPLETE, FAILED, CANCELLING, CANCELLED,
@@ -154,6 +154,34 @@ internal fun findDebugApks(projectRoot: File): List<File> {
 
 /** Most recently modified installable APK (compat helper). */
 internal fun findDebugApk(projectRoot: File): File? = findDebugApks(projectRoot).firstOrNull()
+
+/** Release APK outputs under outputs/apk/release (any module). */
+internal fun findReleaseApks(projectRoot: File): List<File> {
+    val found = LinkedHashMap<String, File>()
+    projectRoot.walkTopDown().maxDepth(14)
+        .filter {
+            it.isFile &&
+                it.extension.equals("apk", true) &&
+                it.length() > 0L &&
+                "/outputs/apk/release/" in it.invariantSeparatorsPath &&
+                "/intermediates/" !in it.invariantSeparatorsPath
+        }
+        .forEach { found[it.absolutePath] = it }
+    projectRoot.walkTopDown().maxDepth(12)
+        .filter { it.isFile && it.name == "output-metadata.json" && "/outputs/apk/release/" in it.invariantSeparatorsPath }
+        .forEach { metadata ->
+            runCatching {
+                val json = org.json.JSONObject(metadata.readText())
+                val elements = json.optJSONArray("elements") ?: return@runCatching
+                for (i in 0 until elements.length()) {
+                    val name = elements.optJSONObject(i)?.optString("outputFile")?.takeIf { it.isNotBlank() } ?: continue
+                    val file = File(metadata.parentFile, name)
+                    if (file.isFile && file.length() > 0L) found[file.absolutePath] = file
+                }
+            }
+        }
+    return found.values.sortedByDescending { it.lastModified() }
+}
 
 /** Module name and variant inferred from a typical Gradle outputs path. */
 internal fun apkModuleAndVariant(projectRoot: File, apk: File): Pair<String?, String?> {

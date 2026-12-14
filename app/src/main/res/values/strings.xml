@@ -497,4 +497,7 @@
     <string name="vm_update_zip_failed_restored">Update failed; previous files restored. %1$s</string>
     <string name="vm_update_zip_failed_keep_backup">Update failed and restore was incomplete. Recovery data was kept. %1$s</string>
 
+    <string name="agent_provider_removed">Provider removed</string>
+    <string name="agent_provider_remove">Remove this provider</string>
+    <string name="build_release">Release</string>
 </resources>

@@ -86,24 +86,9 @@ object AndroidAppInstaller {
         )
 
         val alreadyInstalled = packageName != null && isInstalled(context, packageName)
-        // Exact same binary already installed — no system UI will appear; treat as success.
-        if (alreadyInstalled && installedFingerprint(context, packageName!!) == fp) {
-            pendingInstall = null
-            val launched = if (launchAfterInstall) launch(context, packageName) else false
-            publish(
-                AndroidInstallEvent(
-                    operationId = operationId,
-                    packageName = packageName,
-                    success = true,
-                    launched = launched,
-                    message = "Already installed",
-                ),
-            )
-            return operationId
-        }
+        // Always show the system install/update UI. Never fake "Already installed" success.
 
         // Updates (and OEM installers): always surface the system install/update dialog.
-        // PackageInstaller with USER_ACTION_NOT_REQUIRED often shows nothing and does not update.
         if (alreadyInstalled || isMiuiDevice()) {
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", apk)
             context.startActivity(

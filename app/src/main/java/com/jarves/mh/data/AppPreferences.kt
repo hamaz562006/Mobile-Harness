@@ -278,6 +278,31 @@ class AppPreferences(private val context: Context) {
         return raw.mapNotNull { runCatching { ProviderKind.valueOf(it) }.getOrNull() }.toSet()
     }
 
+    /** Fully remove a provider for this agent (stash + configured set). API keys cleared via vault separately. */
+    fun clearProviderKind(agent: AgentKind, kind: ProviderKind) {
+        val prefix = providerPrefix(agent)
+        val k = kindStashPrefix(prefix, kind)
+        val configured = preferences.getStringSet("${prefix}configured_kinds", emptySet()).orEmpty().toMutableSet()
+        configured.remove(kind.name)
+        val editor = preferences.edit()
+            .remove("${k}base_url")
+            .remove("${k}model")
+            .remove("${k}dsh_api")
+            .remove("${k}openrouter_order")
+            .remove("${k}openrouter_allow_fallbacks")
+            .putStringSet("${prefix}configured_kinds", configured)
+        if (preferences.getString("${prefix}kind", null) == kind.name) {
+            editor
+                .remove("${prefix}kind")
+                .remove("${prefix}base_url")
+                .remove("${prefix}model")
+                .remove("${prefix}dsh_api")
+                .remove("${prefix}openrouter_order")
+                .remove("${prefix}openrouter_allow_fallbacks")
+        }
+        editor.apply()
+    }
+
     private fun stashKindProfile(
         editor: android.content.SharedPreferences.Editor,
         prefix: String,

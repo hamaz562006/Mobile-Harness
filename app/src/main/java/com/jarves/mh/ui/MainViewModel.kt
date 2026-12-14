@@ -94,6 +94,7 @@ import com.jarves.mh.runtime.diagnoseAndroidBuildFailure
 import com.jarves.mh.runtime.findAndroidProjectRoot
 import com.jarves.mh.runtime.findDebugApk
 import com.jarves.mh.runtime.findDebugApks
+import com.jarves.mh.runtime.findReleaseApks
 import com.jarves.mh.runtime.apkModuleAndVariant
 import com.jarves.mh.runtime.findReusableDebugApk
 import com.jarves.mh.runtime.inferAndroidBuildStage
@@ -1309,6 +1310,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (!completeFromReusableApk(action, launch = false)) startAndroidGradleTask("assembleDebug", action)
             }
             AndroidAction.FORCE_BUILD -> startAndroidGradleTask("assembleDebug", action)
+            AndroidAction.BUILD_RELEASE -> startAndroidGradleTask("assembleRelease", action)
             AndroidAction.INSTALL -> installLatestAndroidApk(launch = false, action = action)
             AndroidAction.RUN -> runLatestAndroidApk()
             AndroidAction.BUILD_AND_RUN -> {
@@ -1611,7 +1613,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (task == "clean") null else {
                     _state.update { it.copy(androidBuildStage = AndroidBuildStage.FINDING_APK, androidBuildMessage = str(R.string.an_finding_apk)) }
-                    findDebugApk(workspace) ?: error(str(R.string.an_no_debug_apk_found))
+                    when (action) {
+                        AndroidAction.BUILD_RELEASE -> findReleaseApks(workspace).firstOrNull()
+                            ?: error(str(R.string.an_no_release_apk_found))
+                        else -> findDebugApk(workspace) ?: error(str(R.string.an_no_debug_apk_found))
+                    }
                 }
             }.onSuccess { apk ->
                 val shouldInstallAndRun = apk != null && action == AndroidAction.BUILD_AND_RUN
@@ -2473,12 +2479,29 @@ fun openAndroidIssue(issue: AndroidBuildIssue) {
     fun configuredProviderKinds(): Set<ProviderKind> {
         val agent = _state.value.agentKind
         val stored = preferences.configuredProviderKinds(agent).toMutableSet()
-        // Active provider and any kind with a saved secret count as configured.
-        stored.add(_state.value.provider.kind)
         ProviderKind.entries.forEach { kind ->
             if (vault.contains(kind.name)) stored.add(kind)
         }
         return stored
+    }
+
+    /** Fully remove provider configuration + all API keys for [kind] on the current agent. */
+    fun clearAgentProviderKind(kind: ProviderKind) {
+        preferences.clearProviderKind(_state.value.agentKind, kind)
+        vault.list(kind.name).forEach { vault.remove(kind.name, it.id) }
+        val remaining = configuredProviderKinds().filter { it != kind }
+        val nextKind = remaining.firstOrNull() ?: ProviderKind.FREE_MODELS
+        val next = preferences.loadKindProfile(_state.value.agentKind, nextKind, vault)
+        preferences.saveProvider(next, _state.value.agentKind)
+        _state.update {
+            it.copy(
+                provider = next.copy(hasSecret = vault.contains(nextKind.name)),
+                activeApiKeyName = vault.list(nextKind.name).firstOrNull(ApiKeyInfo::isActive)?.name,
+                apiPingStatus = ApiPingStatus.IDLE,
+                apiPingMessage = null,
+                toastMessage = str(R.string.agent_provider_removed),
+            )
+        }
     }
 
     fun getSavedApiKey(kind: ProviderKind): String = vault.get(kind.name).orEmpty()

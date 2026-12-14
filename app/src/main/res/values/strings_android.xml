@@ -134,4 +134,10 @@
     <string name="an_installing_named_apk">Installing %1$s…</string>
     <string name="an_rebuild_before_install">Source changed — rebuilding, then install/update…</string>
     <string name="an_apk_already_installed_run">This APK is already installed.</string>
+    <string name="an_build_issues_grouped">%1$d source / compile issues</string>
+    <string name="an_build_issues_grouped_hint">Tap to expand. Fixable dependency issues are listed separately above.</string>
+    <string name="an_no_release_apk_found">No release APK found. Build a signed release first.</string>
+    <string name="build_release">Release</string>
+    <string name="agent_provider_removed">Provider removed</string>
+    <string name="agent_provider_remove">Remove this provider</string>
 </resources>

@@ -2601,6 +2601,7 @@ private fun RootScreenHost(
                     onAddApiKey = viewModel::addApiKey,
                     onActivateApiKey = viewModel::activateApiKey,
                     onRemoveApiKey = viewModel::removeApiKey,
+                    onClearProviderKind = viewModel::clearAgentProviderKind,
                     onSelectAgent = viewModel::selectAgent,
                     onInstallAgent = viewModel::installAgent,
                     onCheckAgentUpdates = viewModel::checkAgentUpdates,
@@ -5458,6 +5459,11 @@ private fun AndroidDashboardScreen(
                                         modifier = Modifier.weight(1f),
                                     ) { Icon(Icons.Default.Build, null); Spacer(Modifier.width(6.dp)); Text(stringResource(R.string.build)) }
                                     OutlinedButton(
+                                        onClick = { onAction(AndroidAction.BUILD_RELEASE) },
+                                        enabled = !state.androidBuildRunning && DevStack.ANDROID in state.installedDevStacks,
+                                        modifier = Modifier.weight(1f),
+                                    ) { Icon(Icons.Default.Key, null); Spacer(Modifier.width(6.dp)); Text(stringResource(R.string.build_release)) }
+                                    OutlinedButton(
                                         onClick = { onAction(AndroidAction.INSTALL) }, enabled = !state.androidBuildRunning && state.androidApkInfo != null,
                                         modifier = Modifier.weight(1f),
                                     ) { Icon(Icons.Default.InstallMobile, null); Spacer(Modifier.width(6.dp)); Text(stringResource(R.string.install)) }
@@ -5481,48 +5487,16 @@ private fun AndroidDashboardScreen(
                             }
                         }
                         if (state.androidBuildIssues.isNotEmpty()) {
-                            item { Text(stringResource(R.string.build_issues), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
-                            items(state.androidBuildIssues) { rawIssue ->
-                                val issue = rawIssue.localized(LocalContext.current)
-                                Card(
-                                    modifier = Modifier.fillMaxWidth().clickable(enabled = issue.filePath != null) { onOpenIssue(issue) },
-                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
-                                ) {
-                                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Text(issue.title, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onErrorContainer)
-                                        Text(issue.detail, fontSize = 12.sp, color = MaterialTheme.colorScheme.onErrorContainer)
-                                        issue.suggestion?.let { Text(it, fontSize = 11.sp, color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f)) }
-                                        if (issue.filePath != null) Text("${issue.filePath}${issue.line?.let { ":$it" }.orEmpty()}", fontFamily = FontFamily.Monospace, fontSize = 10.sp)
-                                        if (issue.fixKind != AndroidBuildIssueFix.NONE) {
-                                            TextButton(
-                                                onClick = { onFixBuildIssue(issue) },
-                                                enabled = !state.androidBuildFixRunning && !state.androidBuildRunning,
-                                            ) {
-                                                Text(
-                                                    if (state.androidBuildFixRunning) stringResource(R.string.an_build_fix_running)
-                                                    else stringResource(R.string.fix),
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            if (state.androidBuildFixLog.isNotEmpty()) {
-                                item {
-                                    Card(Modifier.fillMaxWidth()) {
-                                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            Text(stringResource(R.string.an_build_fix_log_title), fontWeight = FontWeight.SemiBold)
-                                            Text(
-                                                state.androidBuildFixLog.joinToString("\n"),
-                                                fontFamily = FontFamily.Monospace,
-                                                fontSize = 10.sp,
-                                            )
-                                        }
-                                    }
-                                }
+                            item {
+                                AndroidBuildIssuesSection(
+                                    issues = state.androidBuildIssues,
+                                    onOpenIssue = onOpenIssue,
+                                    onFixBuildIssue = onFixBuildIssue,
+                                    useCard = true,
+                                )
                             }
                         }
-                        if (state.androidApkList.size > 1) {
+if (state.androidApkList.size > 1) {
                             item {
                                 AndroidApkOutputChooser(
                                     list = state.androidApkList,
@@ -5882,49 +5856,16 @@ private fun ProfessionalAndroidOverview(
         }
 
         if (state.androidBuildIssues.isNotEmpty()) {
-            item { Text(stringResource(R.string.build_issues), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) }
-            items(state.androidBuildIssues) { rawIssue ->
-                val issue = rawIssue.localized(LocalContext.current)
-                Surface(
-                    modifier = Modifier.fillMaxWidth().clickable(enabled = issue.filePath != null) { onOpenIssue(issue) },
-                    color = MaterialTheme.colorScheme.errorContainer,
-                    shape = RoundedCornerShape(16.dp),
-                ) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(issue.title, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onErrorContainer)
-                        Text(issue.detail, fontSize = 12.sp, color = MaterialTheme.colorScheme.onErrorContainer)
-                        issue.suggestion?.let { Text(it, fontSize = 11.sp, color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f)) }
-                        if (issue.fixKind != AndroidBuildIssueFix.NONE) {
-                            TextButton(
-                                onClick = { onFixBuildIssue(issue) },
-                                enabled = !state.androidBuildFixRunning && !state.androidBuildRunning,
-                            ) {
-                                Text(
-                                    if (state.androidBuildFixRunning) stringResource(R.string.an_build_fix_running)
-                                    else stringResource(R.string.fix),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            if (state.androidBuildFixLog.isNotEmpty()) {
-                item {
-                    Card(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(stringResource(R.string.an_build_fix_log_title), fontWeight = FontWeight.SemiBold)
-                            Text(
-                                state.androidBuildFixLog.joinToString("\n"),
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 10.sp,
-                            )
-                        }
-                    }
-                }
+            item {
+                AndroidBuildIssuesSection(
+                    issues = state.androidBuildIssues,
+                    onOpenIssue = onOpenIssue,
+                    onFixBuildIssue = onFixBuildIssue,
+                    useCard = false,
+                )
             }
         }
-
-        item {
+item {
             Card(shape = RoundedCornerShape(20.dp)) {
                 AndroidDashboardSummaryRow(
                     icon = Icons.Default.Description,
@@ -7594,6 +7535,131 @@ private fun FilesTab(files: List<WorkspaceEntry>, loading: Boolean, onRefresh: (
     }
 }
 
+
+
+@Composable
+private fun AndroidBuildIssuesSection(
+    issues: List<AndroidBuildIssue>,
+    onOpenIssue: (AndroidBuildIssue) -> Unit,
+    onFixBuildIssue: (AndroidBuildIssue) -> Unit,
+    useCard: Boolean = true,
+) {
+    if (issues.isEmpty()) return
+    val context = LocalContext.current
+    val fixable = issues.filter { it.fixKind != AndroidBuildIssueFix.NONE }
+    val others = issues.filter { it.fixKind == AndroidBuildIssueFix.NONE }
+    var othersExpanded by remember(others.size) { mutableStateOf(false) }
+
+    Text(
+        stringResource(R.string.build_issues),
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.Bold,
+    )
+    fixable.forEach { raw ->
+        val issue = raw.localized(context)
+        if (useCard) {
+            Card(
+                modifier = Modifier.fillMaxWidth().clickable(enabled = issue.filePath != null) { onOpenIssue(issue) },
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+            ) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(issue.title, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onErrorContainer)
+                    Text(issue.detail, fontSize = 12.sp, color = MaterialTheme.colorScheme.onErrorContainer)
+                    issue.suggestion?.let {
+                        Text(it, fontSize = 11.sp, color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f))
+                    }
+                    Button(onClick = { onFixBuildIssue(issue) }, modifier = Modifier.fillMaxWidth()) {
+                        Text(stringResource(R.string.fix))
+                    }
+                }
+            }
+        } else {
+            Surface(
+                modifier = Modifier.fillMaxWidth().clickable(enabled = issue.filePath != null) { onOpenIssue(issue) },
+                color = MaterialTheme.colorScheme.errorContainer,
+                shape = RoundedCornerShape(16.dp),
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(issue.title, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onErrorContainer)
+                    Text(issue.detail, fontSize = 12.sp, color = MaterialTheme.colorScheme.onErrorContainer)
+                    issue.suggestion?.let {
+                        Text(it, fontSize = 11.sp, color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f))
+                    }
+                    Button(onClick = { onFixBuildIssue(issue) }, modifier = Modifier.fillMaxWidth()) {
+                        Text(stringResource(R.string.fix))
+                    }
+                }
+            }
+        }
+    }
+    if (others.isNotEmpty()) {
+        val summaryTitle = stringResource(R.string.an_build_issues_grouped, others.size)
+        if (useCard) {
+            Card(
+                modifier = Modifier.fillMaxWidth().clickable { othersExpanded = !othersExpanded },
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+            ) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(summaryTitle, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.weight(1f))
+                        Text(if (othersExpanded) "▲" else "▼", color = MaterialTheme.colorScheme.onErrorContainer)
+                    }
+                    Text(
+                        stringResource(R.string.an_build_issues_grouped_hint),
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f),
+                    )
+                    if (othersExpanded) {
+                        others.forEach { raw ->
+                            val issue = raw.localized(context)
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable(enabled = issue.filePath != null) { onOpenIssue(issue) }
+                                    .padding(vertical = 4.dp),
+                            ) {
+                                Text(issue.title, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = MaterialTheme.colorScheme.onErrorContainer)
+                                Text(issue.detail, fontSize = 11.sp, color = MaterialTheme.colorScheme.onErrorContainer)
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            Surface(
+                modifier = Modifier.fillMaxWidth().clickable { othersExpanded = !othersExpanded },
+                color = MaterialTheme.colorScheme.errorContainer,
+                shape = RoundedCornerShape(16.dp),
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(summaryTitle, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.weight(1f))
+                        Text(if (othersExpanded) "▲" else "▼", color = MaterialTheme.colorScheme.onErrorContainer)
+                    }
+                    Text(
+                        stringResource(R.string.an_build_issues_grouped_hint),
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f),
+                    )
+                    if (othersExpanded) {
+                        others.forEach { raw ->
+                            val issue = raw.localized(context)
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable(enabled = issue.filePath != null) { onOpenIssue(issue) }
+                                    .padding(vertical = 4.dp),
+                            ) {
+                                Text(issue.title, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = MaterialTheme.colorScheme.onErrorContainer)
+                                Text(issue.detail, fontSize = 11.sp, color = MaterialTheme.colorScheme.onErrorContainer)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 @Composable
 private fun AndroidApkOutputChooser(
