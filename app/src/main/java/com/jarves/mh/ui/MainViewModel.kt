@@ -438,14 +438,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val agentPlatform = AgentPlatform(application)
     private val claudeRuntime = ClaudeRuntimeBridge(
         application,
-        secretFor = { profile -> vault.get(profile.kind.name) },
+        secretFor = { profile ->
+            if (profile.kind == ProviderKind.FREE_MODELS) "keyless"
+            else vault.get(profile.kind.name)
+        },
         changeControl = agentPlatform.changeControl,
         fallbackPolicy = { _state.value.fallbackPolicy },
         resolveFallbackUpstream = { target -> resolveFallbackUpstream(target) },
     )
     private val dshRuntime = DshRuntimeBridge(
         application,
-        secretFor = { profile -> vault.get(profile.kind.name) },
+        secretFor = { profile ->
+            if (profile.kind == ProviderKind.FREE_MODELS) "keyless"
+            else vault.get(profile.kind.name)
+        },
         changeControl = agentPlatform.changeControl,
         fallbackPolicy = { _state.value.fallbackPolicy },
         resolveFallbackUpstream = { target -> resolveFallbackUpstream(target) },

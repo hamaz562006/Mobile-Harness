@@ -140,4 +140,5 @@
     <string name="build_release">Release</string>
     <string name="agent_provider_removed">Provider removed</string>
     <string name="agent_provider_remove">Remove this provider</string>
+    <string name="build_debug">Debug</string>
 </resources>

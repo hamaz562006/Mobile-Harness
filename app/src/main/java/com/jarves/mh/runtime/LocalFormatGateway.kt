@@ -254,7 +254,10 @@ internal class LocalFormatGateway(
             connection.doOutput = true
             connection.setRequestProperty("Content-Type", "application/json")
             val key = upstream.apiKey.trim()
-            if (key.isNotBlank() && !key.equals("keyless", ignoreCase = true)) {
+            if (key.isNotBlank() &&
+                !key.equals("keyless", ignoreCase = true) &&
+                !key.equals("no-key-required", ignoreCase = true)
+            ) {
                 connection.setRequestProperty("Authorization", "Bearer $key")
             }
             connection.outputStream.use { it.write(body.toString().toByteArray()) }

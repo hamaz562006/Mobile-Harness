@@ -140,4 +140,5 @@
     <string name="build_release">ریلیز</string>
     <string name="agent_provider_removed">پروایدر حذف شد</string>
     <string name="agent_provider_remove">حذف این پروایدر</string>
+    <string name="build_debug">دیباگ</string>
 </resources>

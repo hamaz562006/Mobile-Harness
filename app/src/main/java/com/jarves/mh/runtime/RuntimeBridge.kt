@@ -47,12 +47,12 @@ internal fun List<ChatMessage>.recentWithinCharacterBudget(maxCharacters: Int): 
  * CLIs refuse to start without one. Send a harmless placeholder that such servers ignore.
  */
 internal fun localServerPlaceholderKey(profile: ProviderProfile): String =
-    if (profile.kind == com.jarves.mh.model.ProviderKind.CUSTOM ||
-        profile.kind == com.jarves.mh.model.ProviderKind.FREE_MODELS
-    ) {
-        "no-key-required"
-    } else {
-        ""
+    when (profile.kind) {
+        // LocalFormatGateway skips Authorization only for blank / "keyless".
+        // "no-key-required" was sent as Bearer and Kilo returned 401 → "provider rejected API key".
+        com.jarves.mh.model.ProviderKind.FREE_MODELS -> "keyless"
+        com.jarves.mh.model.ProviderKind.CUSTOM -> "keyless"
+        else -> ""
     }
 
 object RuntimeLaunchConfigBuilder {

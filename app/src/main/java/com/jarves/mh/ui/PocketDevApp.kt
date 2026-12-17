@@ -5457,20 +5457,22 @@ private fun AndroidDashboardScreen(
                                         onClick = { onAction(AndroidAction.BUILD) },
                                         enabled = !state.androidBuildRunning && DevStack.ANDROID in state.installedDevStacks,
                                         modifier = Modifier.weight(1f),
-                                    ) { Icon(Icons.Default.Build, null); Spacer(Modifier.width(6.dp)); Text(stringResource(R.string.build)) }
+                                    ) { Icon(Icons.Default.Build, null); Spacer(Modifier.width(6.dp)); Text(stringResource(R.string.build_debug)) }
                                     OutlinedButton(
                                         onClick = { onAction(AndroidAction.BUILD_RELEASE) },
                                         enabled = !state.androidBuildRunning && DevStack.ANDROID in state.installedDevStacks,
                                         modifier = Modifier.weight(1f),
                                     ) { Icon(Icons.Default.Key, null); Spacer(Modifier.width(6.dp)); Text(stringResource(R.string.build_release)) }
-                                    OutlinedButton(
-                                        onClick = { onAction(AndroidAction.INSTALL) }, enabled = !state.androidBuildRunning && state.androidApkInfo != null,
-                                        modifier = Modifier.weight(1f),
-                                    ) { Icon(Icons.Default.InstallMobile, null); Spacer(Modifier.width(6.dp)); Text(stringResource(R.string.install)) }
                                 }
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     OutlinedButton(
-                                        onClick = { onAction(AndroidAction.RUN) }, enabled = !state.androidBuildRunning && state.androidApkInfo != null,
+                                        onClick = { onAction(AndroidAction.INSTALL) },
+                                        enabled = !state.androidBuildRunning && state.androidApkInfo != null,
+                                        modifier = Modifier.weight(1f),
+                                    ) { Icon(Icons.Default.InstallMobile, null); Spacer(Modifier.width(6.dp)); Text(stringResource(R.string.install)) }
+                                    OutlinedButton(
+                                        onClick = { onAction(AndroidAction.RUN) },
+                                        enabled = !state.androidBuildRunning && state.androidApkInfo != null,
                                         modifier = Modifier.weight(1f),
                                     ) { Icon(Icons.Default.PlayArrow, null); Spacer(Modifier.width(6.dp)); Text(stringResource(R.string.run)) }
                                     Button(
@@ -5844,6 +5846,30 @@ private fun ProfessionalAndroidOverview(
                             Icon(Icons.Default.PlayArrow, null)
                             Spacer(Modifier.width(8.dp))
                             Text(stringResource(primaryLabel), fontWeight = FontWeight.SemiBold)
+                        }
+                        // Always visible: Debug vs Release builds (tab buttons are easy to miss)
+                        if (toolsInstalled && !state.androidBuildRunning) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(top = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedButton(
+                                    onClick = { onAction(AndroidAction.BUILD) },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(Icons.Default.Build, null, Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(stringResource(R.string.build_debug))
+                                }
+                                OutlinedButton(
+                                    onClick = { onAction(AndroidAction.BUILD_RELEASE) },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(Icons.Default.Key, null, Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(stringResource(R.string.build_release))
+                                }
+                            }
                         }
                         if (apk != null) {
                             TextButton(onClick = { onAction(AndroidAction.FORCE_BUILD) }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
