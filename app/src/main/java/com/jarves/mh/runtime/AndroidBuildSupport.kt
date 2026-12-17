@@ -132,22 +132,21 @@ internal fun androidGradleCommand(
 }
 
 private fun shellSingleQuote(value: String): String {
-    val sq = 39.toChar()
-    return buildString {
-        append(sq)
-        for (ch in value) {
-            if (ch == sq) {
-                // bash: end quote, escaped quote, start quote  ->  '\''
-                append(sq)
-                append(92.toChar())
-                append(sq)
-                append(sq)
-            } else {
-                append(ch)
-            }
+    // POSIX shell single-quote escaping without embedding quote literals in source.
+    val sb = StringBuilder(value.length + 2)
+    sb.append(39.toChar())
+    for (ch in value) {
+        if (ch.code == 39) {
+            sb.append(39.toChar())
+            sb.append(92.toChar())
+            sb.append(39.toChar())
+            sb.append(39.toChar())
+        } else {
+            sb.append(ch)
         }
-        append(sq)
     }
+    sb.append(39.toChar())
+    return sb.toString()
 }
 
 
