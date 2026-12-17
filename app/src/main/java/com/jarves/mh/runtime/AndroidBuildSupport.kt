@@ -95,16 +95,44 @@ data class AndroidBuildRecord(
     val recentDurationsMillis: List<Long> = emptyList(),
 )
 
-internal fun androidGradleCommand(root: File, task: String): String {
+/**
+ * @param signing optional AGP injected signing for assembleRelease
+ *   (storeFile must be readable inside the build environment).
+ */
+internal data class ReleaseSigningProps(
+    val storeFile: String,
+    val storePassword: String,
+    val keyAlias: String,
+    val keyPassword: String,
+)
+
+internal fun androidGradleCommand(
+    root: File,
+    task: String,
+    signing: ReleaseSigningProps? = null,
+): String {
     val launcher = File(root, "gradlew").takeIf(File::isFile)?.let { "bash ./gradlew" } ?: "gradle"
+    val signingArgs = if (signing != null && task.contains("assembleRelease", ignoreCase = true)) {
+        val store = shellSingleQuote(signing.storeFile)
+        val sp = shellSingleQuote(signing.storePassword)
+        val alias = shellSingleQuote(signing.keyAlias)
+        val kp = shellSingleQuote(signing.keyPassword)
+        " -Pandroid.injected.signing.store.file=$store" +
+            " -Pandroid.injected.signing.store.password=$sp" +
+            " -Pandroid.injected.signing.key.alias=$alias" +
+            " -Pandroid.injected.signing.key.password=$kp"
+    } else ""
     return "$launcher -Dorg.gradle.jvmargs= --no-daemon --max-workers=2 " +
         "--init-script /root/.gradle/init.d/pocketdev-android.gradle " +
         "-Pandroid.aapt2FromMavenOverride=/root/android-sdk/build-tools/35.0.0/aapt2 " +
         // Gradle daemons can remain attached to deleted PRoot paths after an
         // interrupted build. A bounded, no-daemon invocation is more reliable
         // on Android and avoids leaving a second busy daemon behind.
-        "$task --console=plain --stacktrace"
+        "$task$signingArgs --console=plain --stacktrace"
 }
+
+private fun shellSingleQuote(value: String): String =
+    "'" + value.replace("'", "'"'"'") + "'"
 
 internal fun findAndroidProjectRoot(workspace: File): File? {
     val settingsNames = setOf("settings.gradle", "settings.gradle.kts", "settings.gradle.dcl")

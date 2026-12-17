@@ -95,6 +95,8 @@ import com.jarves.mh.runtime.findAndroidProjectRoot
 import com.jarves.mh.runtime.findDebugApk
 import com.jarves.mh.runtime.findDebugApks
 import com.jarves.mh.runtime.findReleaseApks
+import com.jarves.mh.runtime.ReleaseSigningProps
+import com.jarves.mh.runtime.androidGradleCommand
 import com.jarves.mh.runtime.apkModuleAndVariant
 import com.jarves.mh.runtime.findReusableDebugApk
 import com.jarves.mh.runtime.inferAndroidBuildStage
@@ -298,6 +300,8 @@ data class AppUiState(
     val initialLanguageSelected: Boolean = false,
     val provider: ProviderProfile = ProviderProfile(ProviderKind.ANTHROPIC),
     val activeApiKeyName: String? = null,
+    /** Bumps when providers are added/removed so Agent UI refreshes badges. */
+    val providerConfigEpoch: Int = 0,
     val themeMode: com.jarves.mh.ui.theme.AppThemeMode = com.jarves.mh.ui.theme.AppThemeMode.DARK,
     val accentColor: com.jarves.mh.ui.theme.AccentColor = com.jarves.mh.ui.theme.AccentColor.DEFAULT,
     val fallbackPolicy: com.jarves.mh.model.FallbackPolicy = com.jarves.mh.model.FallbackPolicy(),
@@ -1316,7 +1320,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (!completeFromReusableApk(action, launch = false)) startAndroidGradleTask("assembleDebug", action)
             }
             AndroidAction.FORCE_BUILD -> startAndroidGradleTask("assembleDebug", action)
-            AndroidAction.BUILD_RELEASE -> startAndroidGradleTask("assembleRelease", action)
+            AndroidAction.BUILD_RELEASE -> {
+                if (!preferences.hasReleaseSigning()) {
+                    _state.update {
+                        it.copy(toastMessage = str(R.string.an_release_signing_required))
+                    }
+                } else {
+                    startAndroidGradleTask("assembleRelease", action)
+                }
+            }
             AndroidAction.INSTALL -> installLatestAndroidApk(launch = false, action = action)
             AndroidAction.RUN -> runLatestAndroidApk()
             AndroidAction.BUILD_AND_RUN -> {
@@ -1567,7 +1579,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val workspace = findAndroidProjectRoot(projectWorkspaceRoot(project))
                     ?: error(str(R.string.vm_no_android_project))
                 buildWorkspace = workspace
-                val command = androidGradleCommand(workspace, task)
+                val signing = if (task.contains("assembleRelease", ignoreCase = true)) {
+                    val store = preferences.releaseKeystorePath
+                    val alias = preferences.releaseKeyAlias
+                    val storePass = vault.get("android-release-store").orEmpty()
+                    val keyPass = vault.get("android-release-key").orEmpty().ifBlank { storePass }
+                    if (store.isNotBlank() && alias.isNotBlank() && storePass.isNotBlank() && File(store).isFile) {
+                        ReleaseSigningProps(store, storePass, alias, keyPass)
+                    } else null
+                } else null
+                val command = androidGradleCommand(workspace, task, signing)
                 _state.update {
                     it.copy(
                         androidBuildPhase = AndroidBuildPhase.BUILDING,
@@ -2492,20 +2513,69 @@ fun openAndroidIssue(issue: AndroidBuildIssue) {
     }
 
     /** Fully remove provider configuration + all API keys for [kind] on the current agent. */
-    fun clearAgentProviderKind(kind: ProviderKind) {
+    
+    fun saveReleaseSigning(
+        keystorePath: String,
+        storePassword: String,
+        keyAlias: String,
+        keyPassword: String,
+    ) {
+        val src = File(keystorePath)
+        if (!src.isFile) {
+            _state.update { it.copy(toastMessage = str(R.string.an_release_keystore_missing)) }
+            return
+        }
+        val destDir = File(getApplication<Application>().filesDir, "release-signing").apply { mkdirs() }
+        val dest = File(destDir, "release.keystore")
+        src.copyTo(dest, overwrite = true)
+        preferences.releaseKeystorePath = dest.absolutePath
+        preferences.releaseKeyAlias = keyAlias.trim()
+        if (storePassword.isNotBlank()) vault.put("android-release-store", storePassword)
+        if (keyPassword.isNotBlank()) vault.put("android-release-key", keyPassword)
+        else if (storePassword.isNotBlank()) vault.put("android-release-key", storePassword)
+        _state.update {
+            it.copy(
+                toastMessage = str(R.string.an_release_signing_saved),
+                releaseSigningConfigured = true,
+            )
+        }
+    }
+
+    fun clearReleaseSigning() {
+        preferences.releaseKeystorePath = ""
+        preferences.releaseKeyAlias = ""
+        vault.clearProvider("android-release-store")
+        vault.clearProvider("android-release-key")
+        // also remove single-slot secrets if put() was used
+        runCatching { vault.put("android-release-store", "") }
+        _state.update {
+            it.copy(
+                releaseSigningConfigured = false,
+                toastMessage = str(R.string.an_release_signing_cleared),
+            )
+        }
+    }
+
+fun clearAgentProviderKind(kind: ProviderKind) {
         preferences.clearProviderKind(_state.value.agentKind, kind)
-        vault.list(kind.name).forEach { vault.remove(kind.name, it.id) }
+        vault.clearProvider(kind.name)
         val remaining = configuredProviderKinds().filter { it != kind }
         val nextKind = remaining.firstOrNull() ?: ProviderKind.FREE_MODELS
         val next = preferences.loadKindProfile(_state.value.agentKind, nextKind, vault)
+        // saveProvider would re-add nextKind to configured; only set active pointer for FREE_MODELS lightly
         preferences.saveProvider(next, _state.value.agentKind)
+        if (nextKind == ProviderKind.FREE_MODELS) {
+            // Free models should not accumulate as a sticky "saved" paid provider.
+            preferences.clearProviderKind(_state.value.agentKind, ProviderKind.FREE_MODELS)
+        }
         _state.update {
             it.copy(
-                provider = next.copy(hasSecret = vault.contains(nextKind.name)),
+                provider = next.copy(hasSecret = nextKind != ProviderKind.FREE_MODELS && vault.contains(nextKind.name)),
                 activeApiKeyName = vault.list(nextKind.name).firstOrNull(ApiKeyInfo::isActive)?.name,
                 apiPingStatus = ApiPingStatus.IDLE,
                 apiPingMessage = null,
                 toastMessage = str(R.string.agent_provider_removed),
+                providerConfigEpoch = it.providerConfigEpoch + 1,
             )
         }
     }

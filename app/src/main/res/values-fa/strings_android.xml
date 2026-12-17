@@ -141,4 +141,19 @@
     <string name="agent_provider_removed">پروایدر حذف شد</string>
     <string name="agent_provider_remove">حذف این پروایدر</string>
     <string name="build_debug">دیباگ</string>
+    <string name="an_release_signing_title">امضای ریلیز</string>
+    <string name="an_release_signing_ready">Keystore تنظیم شد — ریلیز با امضا ساخته می‌شود</string>
+    <string name="an_release_signing_needed">قبل از ساخت ریلیز یک keystore وارد کنید</string>
+    <string name="an_release_signing_help">برای APK قابل‌نصب ریلیز لازم است. فایل .jks/.keystore را وارد کنید و alias و رمزها را بگذارید. دیباگ نیازی ندارد.</string>
+    <string name="an_release_import_keystore">ایمپورت فایل keystore</string>
+    <string name="an_release_keystore_picked">Keystore انتخاب شد — رمزها را پر و ذخیره کنید</string>
+    <string name="an_release_key_alias">Key alias</string>
+    <string name="an_release_store_password">رمز store</string>
+    <string name="an_release_key_password">رمز key (اگر یکی است خالی بگذارید)</string>
+    <string name="an_release_save_signing">ذخیره امضا</string>
+    <string name="an_release_clear_signing">پاک کردن</string>
+    <string name="an_release_signing_required">اول امضای ریلیز را تنظیم کنید (تب Build → امضای ریلیز)</string>
+    <string name="an_release_keystore_missing">فایل keystore پیدا نشد</string>
+    <string name="an_release_signing_saved">امضای ریلیز ذخیره شد</string>
+    <string name="an_release_signing_cleared">امضای ریلیز پاک شد</string>
 </resources>

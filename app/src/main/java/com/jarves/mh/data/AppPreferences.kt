@@ -279,6 +279,21 @@ class AppPreferences(private val context: Context) {
     }
 
     /** Fully remove a provider for this agent (stash + configured set). API keys cleared via vault separately. */
+
+    /** Absolute path to imported release keystore (copied under app files). */
+    var releaseKeystorePath: String
+        get() = preferences.getString("release_keystore_path", "").orEmpty()
+        set(value) { preferences.edit().putString("release_keystore_path", value).apply() }
+
+    var releaseKeyAlias: String
+        get() = preferences.getString("release_key_alias", "").orEmpty()
+        set(value) { preferences.edit().putString("release_key_alias", value).apply() }
+
+    fun hasReleaseSigning(): Boolean =
+        releaseKeystorePath.isNotBlank() &&
+            releaseKeyAlias.isNotBlank() &&
+            java.io.File(releaseKeystorePath).isFile
+
     fun clearProviderKind(agent: AgentKind, kind: ProviderKind) {
         val prefix = providerPrefix(agent)
         val k = kindStashPrefix(prefix, kind)

@@ -1,5 +1,8 @@
 package com.jarves.mh.runtime
 
+import com.jarves.mh.model.FreeModelCatalog
+import com.jarves.mh.model.ProviderKind
+
 import com.jarves.mh.model.ProviderProfile
 import android.util.Log
 import java.io.BufferedInputStream
@@ -197,10 +200,20 @@ internal class LocalFormatGateway(
     }
 
     private fun callProvider(body: JSONObject): Pair<Int, String> {
+        val resolvedBase = when (profile.kind) {
+            ProviderKind.FREE_MODELS -> FreeModelCatalog.baseUrlFor(profile.model)
+            else -> profile.resolvedBaseUrl.ifBlank { profile.baseUrl }
+        }.trimEnd('/')
+        val upstreamKey = when (profile.kind) {
+            ProviderKind.FREE_MODELS -> "keyless"
+            else -> apiKey
+        }
         val primary = FallbackUpstream(
-            baseUrl = profile.baseUrl,
-            model = profile.model,
-            apiKey = apiKey,
+            baseUrl = resolvedBase,
+            model = profile.model.ifBlank {
+                if (profile.kind == ProviderKind.FREE_MODELS) FreeModelCatalog.DEFAULT_ID else profile.model
+            },
+            apiKey = upstreamKey,
             label = profile.model,
         )
         val chain = buildList {
@@ -323,6 +336,13 @@ internal class LocalFormatGateway(
      * upstream on the user's key.
      */
     private fun isAuthorized(headers: Map<String, String>): Boolean {
+        // Keyless free-model gateway: accept any credential Claude Code presents (or none).
+        if (apiKey.isBlank() ||
+            apiKey.equals("keyless", ignoreCase = true) ||
+            apiKey.equals("no-key-required", ignoreCase = true)
+        ) {
+            return true
+        }
         val presented = headers["x-api-key"]
             ?: headers["authorization"]?.removePrefix("Bearer ")?.trim()
             ?: return false

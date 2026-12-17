@@ -1,3 +1,4 @@
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 package com.jarves.mh.ui
 
 import android.Manifest
@@ -462,6 +463,8 @@ fun PocketDevApp(viewModel: MainViewModel = viewModel()) {
             onUninstallAndroidApp = viewModel::uninstallAndroidApp,
             onOpenAndroidIssue = viewModel::openAndroidIssue,
             onFixAndroidBuildIssue = viewModel::fixAndroidBuildIssue,
+            onSaveReleaseSigning = viewModel::saveReleaseSigning,
+            onClearReleaseSigning = viewModel::clearReleaseSigning,
             onSelectAndroidApk = viewModel::selectAndroidApk,
             onAndroidHealthFix = viewModel::performAndroidHealthFix,
             onRefreshAndroidHealth = viewModel::refreshAndroidHealth,
@@ -4927,6 +4930,8 @@ private fun WorkspaceScreen(
             onUninstallApp = onUninstallAndroidApp,
             onOpenIssue = { issue -> showAndroidBuild = false; onOpenAndroidIssue(issue) },
             onFixBuildIssue = onFixAndroidBuildIssue,
+            onSaveReleaseSigning = viewModel::saveReleaseSigning,
+            onClearReleaseSigning = viewModel::clearReleaseSigning,
             onSelectApk = onSelectAndroidApk,
             onHealthFix = onAndroidHealthFix,
             onRefreshHealth = onRefreshAndroidHealth,
@@ -5279,6 +5284,8 @@ private fun AndroidDashboardScreen(
     onUninstallApp: () -> Unit,
     onOpenIssue: (AndroidBuildIssue) -> Unit,
     onFixBuildIssue: (AndroidBuildIssue) -> Unit,
+    onSaveReleaseSigning: (keystorePath: String, storePassword: String, keyAlias: String, keyPassword: String) -> Unit = { _, _, _, _ -> },
+    onClearReleaseSigning: () -> Unit = {},
     onSelectApk: (String) -> Unit,
     onHealthFix: (AndroidHealthFix) -> Unit,
     onRefreshHealth: () -> Unit,
@@ -5449,6 +5456,13 @@ private fun AndroidDashboardScreen(
                                     }
                                 }
                             }
+                        }
+                        item {
+                            ReleaseSigningSection(
+                                configured = state.releaseSigningConfigured,
+                                onSave = onSaveReleaseSigning,
+                                onClear = onClearReleaseSigning,
+                            )
                         }
                         item {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -7562,6 +7576,118 @@ private fun FilesTab(files: List<WorkspaceEntry>, loading: Boolean, onRefresh: (
 }
 
 
+
+
+@Composable
+private fun ReleaseSigningSection(
+    configured: Boolean,
+    onSave: (keystorePath: String, storePassword: String, keyAlias: String, keyPassword: String) -> Unit,
+    onClear: () -> Unit,
+) {
+    val context = LocalContext.current
+    var storePassword by rememberSaveable { mutableStateOf("") }
+    var keyAlias by rememberSaveable { mutableStateOf("") }
+    var keyPassword by rememberSaveable { mutableStateOf("") }
+    var pendingKeystorePath by rememberSaveable { mutableStateOf<String?>(null) }
+    var expanded by rememberSaveable { mutableStateOf(!configured) }
+
+    val pickKeystore = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            val dir = java.io.File(context.filesDir, "release-signing").apply { mkdirs() }
+            val dest = java.io.File(dir, "import-${System.currentTimeMillis()}.keystore")
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                dest.outputStream().use { output -> input.copyTo(output) }
+            }
+            pendingKeystorePath = dest.absolutePath
+            expanded = true
+        }
+    }
+
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = if (configured) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        ),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                Modifier.fillMaxWidth().clickable { expanded = !expanded },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.an_release_signing_title), fontWeight = FontWeight.SemiBold)
+                    Text(
+                        if (configured) stringResource(R.string.an_release_signing_ready)
+                        else stringResource(R.string.an_release_signing_needed),
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Text(if (expanded) "▲" else "▼")
+            }
+            if (expanded) {
+                Text(
+                    stringResource(R.string.an_release_signing_help),
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedButton(onClick = { pickKeystore.launch("*/*") }, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Default.Key, null)
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        if (pendingKeystorePath != null) stringResource(R.string.an_release_keystore_picked)
+                        else stringResource(R.string.an_release_import_keystore),
+                    )
+                }
+                OutlinedTextField(
+                    value = keyAlias,
+                    onValueChange = { keyAlias = it },
+                    label = { Text(stringResource(R.string.an_release_key_alias)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = storePassword,
+                    onValueChange = { storePassword = it },
+                    label = { Text(stringResource(R.string.an_release_store_password)) },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = keyPassword,
+                    onValueChange = { keyPassword = it },
+                    label = { Text(stringResource(R.string.an_release_key_password)) },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            val path = pendingKeystorePath
+                            if (path != null && keyAlias.isNotBlank() && storePassword.isNotBlank()) {
+                                onSave(path, storePassword, keyAlias, keyPassword.ifBlank { storePassword })
+                                storePassword = ""
+                                keyPassword = ""
+                                pendingKeystorePath = null
+                            }
+                        },
+                        enabled = pendingKeystorePath != null && keyAlias.isNotBlank() && storePassword.isNotBlank(),
+                        modifier = Modifier.weight(1f),
+                    ) { Text(stringResource(R.string.an_release_save_signing)) }
+                    if (configured) {
+                        OutlinedButton(onClick = onClear, modifier = Modifier.weight(1f)) {
+                            Text(stringResource(R.string.an_release_clear_signing))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 @Composable
 private fun AndroidBuildIssuesSection(

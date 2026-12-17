@@ -82,6 +82,19 @@ class ApiKeyVault(context: Context) {
 
     /** Decrypted copy of every saved key, grouped by provider, for password-protected backups. */
     @Synchronized
+    /** Remove every key for [providerId] and the pool metadata. */
+    @Synchronized
+    fun clearProvider(providerId: String) {
+        ensurePool(providerId).forEach { entry ->
+            removeEncrypted(secretKey(providerId, entry.id))
+        }
+        preferences.edit()
+            .remove("${providerId}.pool")
+            .remove(activeKey(providerId))
+            .apply()
+    }
+
+
     fun exportAll(): JSONObject {
         val all = preferences.all.keys
         val providers = all.filter { it.endsWith(".pool") }.map { it.removeSuffix(".pool") } +

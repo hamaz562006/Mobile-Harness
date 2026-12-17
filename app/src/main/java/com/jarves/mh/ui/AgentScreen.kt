@@ -1231,7 +1231,7 @@ fun AgentScreen(
                                     val catalogAllowed = providersForAgent(state.agentKind).toSet()
                                     val nineLinked = ProviderKind.NINE_ROUTER in configuredProviderKinds
                                     val allowed = if (nineLinked) catalogAllowed + ProviderKind.NINE_ROUTER else catalogAllowed
-                                    val configured = (configuredProviderKinds + selectedKind + setOf(ProviderKind.FREE_MODELS))
+                                    val configured = configuredProviderKinds
                                         .filter { it in allowed }
                                         .toSet()
                                     configured.ifEmpty { setOf(ProviderKind.FREE_MODELS).filter { it in allowed }.toSet() }
@@ -1739,8 +1739,12 @@ private fun AgentProviderCard(
                                     Column(Modifier.weight(1f)) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Text(stringResource(kind.titleRes()), fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                                            val isConfigured = kind in configuredProviderKinds || kind == selectedKind ||
-                                                (kind == ProviderKind.FREE_MODELS)
+                                            // Saved only when actually configured — never because it is selected.
+                                            val isConfigured = when {
+                                                kind == ProviderKind.FREE_MODELS -> true
+                                                kind == selectedKind -> false
+                                                else -> kind in configuredProviderKinds
+                                            }
                                             if (kind == selectedKind) {
                                                 Spacer(Modifier.width(8.dp))
                                                 Surface(

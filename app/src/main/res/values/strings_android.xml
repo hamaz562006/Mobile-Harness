@@ -141,4 +141,19 @@
     <string name="agent_provider_removed">Provider removed</string>
     <string name="agent_provider_remove">Remove this provider</string>
     <string name="build_debug">Debug</string>
+    <string name="an_release_signing_title">Release signing</string>
+    <string name="an_release_signing_ready">Keystore configured — Release build will be signed</string>
+    <string name="an_release_signing_needed">Import a keystore before building Release</string>
+    <string name="an_release_signing_help">Required for installable release APKs. Import your .jks/.keystore, then set alias and passwords. Debug builds do not need this.</string>
+    <string name="an_release_import_keystore">Import keystore file</string>
+    <string name="an_release_keystore_picked">Keystore selected — fill passwords and save</string>
+    <string name="an_release_key_alias">Key alias</string>
+    <string name="an_release_store_password">Store password</string>
+    <string name="an_release_key_password">Key password (optional if same)</string>
+    <string name="an_release_save_signing">Save signing</string>
+    <string name="an_release_clear_signing">Clear</string>
+    <string name="an_release_signing_required">Set release signing first (Build tab → Release signing)</string>
+    <string name="an_release_keystore_missing">Keystore file not found</string>
+    <string name="an_release_signing_saved">Release signing saved</string>
+    <string name="an_release_signing_cleared">Release signing cleared</string>
 </resources>
