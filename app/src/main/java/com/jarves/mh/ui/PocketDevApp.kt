@@ -1,5 +1,6 @@
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 package com.jarves.mh.ui
+
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 
 import android.Manifest
 import android.app.ActivityManager
@@ -212,7 +213,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow

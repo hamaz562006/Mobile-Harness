@@ -131,8 +131,14 @@ internal fun androidGradleCommand(
         "$task$signingArgs --console=plain --stacktrace"
 }
 
-private fun shellSingleQuote(value: String): String =
-    "'" + value.replace("'", "'"'"'") + "'"
+private fun shellSingleQuote(value: String): String = buildString {
+    append(''')
+    for (ch in value) {
+        if (ch == ''') append("'\''") else append(ch)
+    }
+    append(''')
+}
+
 
 internal fun findAndroidProjectRoot(workspace: File): File? {
     val settingsNames = setOf("settings.gradle", "settings.gradle.kts", "settings.gradle.dcl")
