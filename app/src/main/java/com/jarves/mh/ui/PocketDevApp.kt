@@ -5406,6 +5406,8 @@ private fun AndroidDashboardScreen(
                     onOpenIssue = onOpenIssue,
                     onFixBuildIssue = onFixBuildIssue,
                     onSelectApk = onSelectApk,
+                    onSaveReleaseSigning = onSaveReleaseSigning,
+                    onClearReleaseSigning = onClearReleaseSigning,
                 )
                 AndroidDashboardSection.BUILD -> {
                     LazyColumn(
@@ -5462,6 +5464,7 @@ private fun AndroidDashboardScreen(
                         item {
                             ReleaseSigningSection(
                                 configured = state.releaseSigningConfigured,
+                                forceExpanded = state.showReleaseSigningPrompt,
                                 onSave = onSaveReleaseSigning,
                                 onClear = onClearReleaseSigning,
                             )
@@ -5721,6 +5724,8 @@ private fun ProfessionalAndroidOverview(
     onOpenIssue: (AndroidBuildIssue) -> Unit,
     onFixBuildIssue: (AndroidBuildIssue) -> Unit,
     onSelectApk: (String) -> Unit,
+    onSaveReleaseSigning: (String, String, String, String) -> Unit = { _, _, _, _ -> },
+    onClearReleaseSigning: () -> Unit = {},
 ) {
     val apk = state.androidApkInfo
     val toolsInstalled = DevStack.ANDROID in state.installedDevStacks
@@ -5863,7 +5868,16 @@ private fun ProfessionalAndroidOverview(
                             Spacer(Modifier.width(8.dp))
                             Text(stringResource(primaryLabel), fontWeight = FontWeight.SemiBold)
                         }
-                        // Always visible: Debug vs Release builds (tab buttons are easy to miss)
+                        if (toolsInstalled) {
+                            Spacer(Modifier.height(8.dp))
+                            ReleaseSigningSection(
+                                configured = state.releaseSigningConfigured,
+                                forceExpanded = state.showReleaseSigningPrompt,
+                                onSave = onSaveReleaseSigning,
+                                onClear = onClearReleaseSigning,
+                            )
+                        }
+                        // Debug vs Release
                         if (toolsInstalled && !state.androidBuildRunning) {
                             Row(
                                 Modifier.fillMaxWidth().padding(top = 8.dp),
@@ -7583,6 +7597,7 @@ private fun FilesTab(files: List<WorkspaceEntry>, loading: Boolean, onRefresh: (
 @Composable
 private fun ReleaseSigningSection(
     configured: Boolean,
+    forceExpanded: Boolean = false,
     onSave: (keystorePath: String, storePassword: String, keyAlias: String, keyPassword: String) -> Unit,
     onClear: () -> Unit,
 ) {
@@ -7591,7 +7606,10 @@ private fun ReleaseSigningSection(
     var keyAlias by rememberSaveable { mutableStateOf("") }
     var keyPassword by rememberSaveable { mutableStateOf("") }
     var pendingKeystorePath by rememberSaveable { mutableStateOf<String?>(null) }
-    var expanded by rememberSaveable { mutableStateOf(!configured) }
+    var expanded by rememberSaveable(configured, forceExpanded) { mutableStateOf(!configured || forceExpanded) }
+    LaunchedEffect(forceExpanded) {
+        if (forceExpanded) expanded = true
+    }
 
     val pickKeystore = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult

@@ -303,6 +303,8 @@ data class AppUiState(
     /** Bumps when providers are added/removed so Agent UI refreshes badges. */
     val providerConfigEpoch: Int = 0,
     val releaseSigningConfigured: Boolean = false,
+    /** When true, expand the release-signing card (user tapped Release without keys). */
+    val showReleaseSigningPrompt: Boolean = false,
     val themeMode: com.jarves.mh.ui.theme.AppThemeMode = com.jarves.mh.ui.theme.AppThemeMode.DARK,
     val accentColor: com.jarves.mh.ui.theme.AccentColor = com.jarves.mh.ui.theme.AccentColor.DEFAULT,
     val fallbackPolicy: com.jarves.mh.model.FallbackPolicy = com.jarves.mh.model.FallbackPolicy(),
@@ -1325,7 +1327,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             AndroidAction.BUILD_RELEASE -> {
                 if (!preferences.hasReleaseSigning()) {
                     _state.update {
-                        it.copy(toastMessage = str(R.string.an_release_signing_required))
+                        it.copy(
+                            toastMessage = str(R.string.an_release_signing_required),
+                            showReleaseSigningPrompt = true,
+                        )
                     }
                 } else {
                     startAndroidGradleTask("assembleRelease", action)
@@ -2539,6 +2544,7 @@ fun openAndroidIssue(issue: AndroidBuildIssue) {
             it.copy(
                 toastMessage = str(R.string.an_release_signing_saved),
                 releaseSigningConfigured = true,
+                showReleaseSigningPrompt = false,
             )
         }
     }
