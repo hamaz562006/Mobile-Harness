@@ -131,12 +131,23 @@ internal fun androidGradleCommand(
         "$task$signingArgs --console=plain --stacktrace"
 }
 
-private fun shellSingleQuote(value: String): String = buildString {
-    append(''')
-    for (ch in value) {
-        if (ch == ''') append("'\''") else append(ch)
+private fun shellSingleQuote(value: String): String {
+    val sq = 39.toChar()
+    return buildString {
+        append(sq)
+        for (ch in value) {
+            if (ch == sq) {
+                // bash: end quote, escaped quote, start quote  ->  '\''
+                append(sq)
+                append(92.toChar())
+                append(sq)
+                append(sq)
+            } else {
+                append(ch)
+            }
+        }
+        append(sq)
     }
-    append(''')
 }
 
 
