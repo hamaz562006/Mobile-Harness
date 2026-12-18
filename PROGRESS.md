@@ -51,7 +51,12 @@
 36. ✅ همگام‌سازی فورک با `techjarves/Mobile-Harness` تا v1.0.10 با حفظ تمام تغییرات فورک
 37. ✅ دریافت قابلیت Backup & Restore و What's New از upstream
 38. ✅ اصلاح `APP_UPDATE_MANIFEST_URL` (خالی) تا دیالوگ آپدیت خودکار از ریلیز techjarves نیاید — بررسی دوره‌ای دستی توسط مالک فورک
-39. ✅ نسخه اپ `1.0.10` / versionCode `11` هم‌تراز با upstream (بدون تغییر applicationId فورک)
+39. ✅ نسخه فورک `1.0.68` / `versionCode = 69` با `applicationId = com.hamaz.mobileharness` (بدون تداخل با نسخه اصلی)
+40. ✅ همگام‌سازی فورک با `techjarves/Mobile-Harness` نسخه **v1.0.11** (با حفظ تمام امکانات فورک: 9Router، Free models، Fallbacks، فارسی/RTL، وزیرمتن و تم Accent)
+41. ✅ راه‌اندازی زیرساخت سینک ساده با upstream: `fork.properties`، `.gitattributes` (`merge=ours`)، `scripts/sync-upstream.sh`، `scripts/verify-fork-hooks.py`، `.github/workflows/sync-upstream.yml` و `FORK_SYNC.md`
+42. ✅ هماهنگ‌سازی کامل تست‌ها و CI: افزودن توابع کمکی v1.0.11 (`parseAntigravityModelList`، `gitCommitAndPushScript`، `liveTail`، `isBelowAntigravityMinimum`)، به‌روزرسانی `formatAntigravityModelName` پویا، حذف `OPENCODE_GO` از `ANTIGRAVITY` و حفظ `FREE_MODELS` / `NINE_ROUTER` در `DEEPSEEK_HARNESS_PROVIDERS`
+43. ✅ ترجمه کامل ۱۲۳ رشته جدید نسخه `v1.0.11` به فارسی (`strings_fixes.xml`، `strings_mcp_servers.xml`، `strings_recovery.xml`، `strings_skills.xml`، `strings_settings.xml` و `strings_workspace.xml`) و اصلاح ۵ مغایرت پارامتر قبلی — تطابق ۱۰۰٪ کلیدها و پارامترها
+44. ✅ بررسی کامل ۸ پچ `docs/upstream-v1.0.11-patches/`: اعمال بهبودهای بی‌خطر `AndroidAppInstaller.kt` (متادیتای `SessionParams` و `abandonSession`) با حفظ کامل منطق MIUI/HyperOS فورک و حفظ نسخه‌های سالم فورک برای ۷ فایل دیگر جهت جلوگیری از حذف امکانات اختصاصی
 
 ---
 

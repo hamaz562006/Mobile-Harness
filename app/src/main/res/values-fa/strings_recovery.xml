@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="recovery_title">Mobile Harness did not start correctly</string>
-    <string name="recovery_body">The app closed or froze several times while starting. Your projects, files, API keys and Linux runtime are still on this phone.</string>
-    <string name="recovery_try_again">Try again</string>
-    <string name="recovery_hide_chats">Start without chat history</string>
-    <string name="recovery_hide_chats_help">Moves saved chat transcripts into a recovery folder inside the app (nothing is deleted). Use this if the app keeps failing after Try again.</string>
-    <string name="recovery_chats_moved">Chat history moved to %1$s</string>
-    <string name="recovery_chats_nothing">No chat history to move</string>
-    <string name="recovery_copy_details">Copy error details</string>
-    <string name="recovery_copied">Error details copied. Please paste them into a GitHub issue.</string>
+    <string name="recovery_title">یک کد هارنس به‌درستی اجرا نشد</string>
+    <string name="recovery_body">اپلیکیشن هنگام اجرا چند بار بسته یا متوقف شد. پروژه‌ها، فایل‌ها، کلیدهای API و محیط لینوکس شما همچنان روی گوشی محفوظ هستند.</string>
+    <string name="recovery_try_again">تلاش مجدد</string>
+    <string name="recovery_hide_chats">شروع بدون تاریخچه گفتگوها</string>
+    <string name="recovery_hide_chats_help">تاریخچهٔ گفتگوهای ذخیره‌شده را به پوشهٔ بازیابی داخل اپ منتقل می‌کند (چیزی حذف نمی‌شود). اگر بعد از تلاش مجدد هم مشکل ادامه داشت، از این گزینه استفاده کنید.</string>
+    <string name="recovery_chats_moved">تاریخچه گفتگوها به %1$s منتقل شد</string>
+    <string name="recovery_chats_nothing">تاریخچه گفتگویی برای انتقال وجود ندارد</string>
+    <string name="recovery_copy_details">کپی جزئیات خطا</string>
+    <string name="recovery_copied">جزئیات خطا کپی شد. لطفاً آن را در یک Issue در GitHub ثبت کنید.</string>
 </resources>

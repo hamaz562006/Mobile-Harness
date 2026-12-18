@@ -23,7 +23,7 @@
     <string name="fm_failed">انجام نشد: %1$s</string>
     <string name="fm_busy">ابتدا کار در حال اجرا، دستور ترمینال، بیلد یا خروجی را متوقف کنید</string>
     <string name="fm_share_title">اشتراک %1$s</string>
-    <string name="fm_too_large">%1$s بزرگ‌تر از ۱۰۰ مگابایت است</string>
+    <string name="fm_too_large">%1$s بزرگ‌تر از فضای %2$s موجود برای آپلود است</string>
     <string name="fm_protected">این مورد محافظت‌شده است و قابل تغییر نیست</string>
     <plurals name="fm_uploaded">
         <item quantity="one">%1$d file uploaded</item>

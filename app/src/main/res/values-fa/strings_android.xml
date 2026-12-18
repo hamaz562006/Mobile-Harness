@@ -69,7 +69,7 @@
     <string name="an_health_toolchain_failed">یک یا چند ابزار بیلد اندروید تأیید نشد.</string>
     <string name="an_health_sdk_title">Android SDK</string>
     <string name="an_health_sdk_unknown">compile SDK قابل تعیین نبود.</string>
-    <string name="an_health_sdk_ok">SDK آماده است.</string>
+    <string name="an_health_sdk_ok">اندروید API %1$d نصب شده است.</string>
     <string name="an_health_sdk_missing">API اندروید %1$d لازم است اما در دسترس نیست.</string>
     <string name="an_health_network_title">شبکه</string>
     <string name="an_health_network_ok">شبکه در دسترس است.</string>

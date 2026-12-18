@@ -3,6 +3,7 @@ package com.jarves.mh.runtime
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.os.Build
@@ -104,6 +105,14 @@ object AndroidAppInstaller {
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
             .apply {
                 setSize(apk.length())
+                // [FORK-START: upstream-v1.0.11-install-params]
+                setInstallLocation(PackageInfo.INSTALL_LOCATION_AUTO)
+                setInstallReason(PackageManager.INSTALL_REASON_USER)
+                setOriginatingUid(Process.myUid())
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    setPackageSource(PackageInstaller.PACKAGE_SOURCE_LOCAL_FILE)
+                }
+                // [FORK-END: upstream-v1.0.11-install-params]
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
                 }
@@ -111,8 +120,11 @@ object AndroidAppInstaller {
                     setInstallerPackageName(context.packageName)
                 }
             }
+        // [FORK-START: upstream-v1.0.11-abandon-session]
+        var sessionId = -1
         try {
-            val sessionId = installer.createSession(params)
+            sessionId = installer.createSession(params)
+        // [FORK-END: upstream-v1.0.11-abandon-session]
             installer.openSession(sessionId).use { session ->
                 apk.inputStream().buffered().use { input ->
                     session.openWrite("package", 0, apk.length()).use { output ->
@@ -132,6 +144,9 @@ object AndroidAppInstaller {
                 session.commit(pi.intentSender)
             }
         } catch (e: Exception) {
+            // [FORK-START: upstream-v1.0.11-abandon-session-catch]
+            if (sessionId >= 0) runCatching { installer.abandonSession(sessionId) }
+            // [FORK-END: upstream-v1.0.11-abandon-session-catch]
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", apk)
             context.startActivity(
                 Intent(Intent.ACTION_VIEW).apply {

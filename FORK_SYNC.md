@@ -14,7 +14,7 @@
    - `app/src/main/res/xml/locales_config.xml`، `mobile-harness-update.json`، `PROGRESS.md` و `.github/workflows/**`.
 
 2. **نقاط اتصال کوچک در فایل‌های مشترک (مشخص‌شده با `[FORK-START]` / `[FORK-END]`):**
-   - `app/build.gradle.kts` (فقط دو بلوک: `appUpdateManifestUrl = ""` و `apply(from = "fork.gradle.kts")`)
+   - `app/build.gradle.kts` (خواندن مستقیم `fork.properties` و خالی نگه‌داشتن `appUpdateManifestUrl = ""`)
    - `app/src/main/cpp/CMakeLists.txt` (مسیر cache برای `com.hamaz.mobileharness`)
    - `app/src/main/AndroidManifest.xml` (`<queries>`، `QUERY_ALL_PACKAGES`، `android:name=".MhApp"`)
    - `MainActivity.kt`، `ApiKeyVault.kt`، `AppPreferences.kt`، `Models.kt`، `ModelLabels.kt`، `AgentDriver.kt`، `RuntimeBridge.kt`، `RuntimeExecutionService.kt`، `ClaudeRuntimeBridge.kt`، `DshRuntimeBridge.kt`، `AntigravityRuntimeBridge.kt`، `ProviderApiClient.kt`، `AppLanguage.kt`.
