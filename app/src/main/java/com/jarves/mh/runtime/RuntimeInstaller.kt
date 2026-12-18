@@ -2433,9 +2433,28 @@ printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decis
             sha256 = "a659ab9188956fc4721ca86fb21b5118e0e489f47a5e02ae6b4f2fb423659d78",
             compressedBytes = 41_870_025L,
         )
+        // [FORK-START: upstream-v1.0.11-test-helpers]
+        internal const val AGY_MINIMUM_VERSION = "1.5.20"
+        // [FORK-END: upstream-v1.0.11-test-helpers]
         private const val MAX_TERMINAL_LINE = 500
         private const val MAX_COLLECTED_OUTPUT = 24_000
         private const val MAX_PROCESS_OUTPUT_BYTES = 256 * 1024
         private val ANSI_ESCAPE = Regex("\\u001B(?:\\[[0-?]*[ -/]*[@-~]|\\][^\\u0007]*(?:\\u0007|\\u001B\\\\))")
     }
 }
+
+// [FORK-START: upstream-v1.0.11-test-helpers]
+internal fun isBelowAntigravityMinimum(version: String): Boolean =
+    isAntigravityVersionNewer(RuntimeInstaller.AGY_MINIMUM_VERSION, version)
+
+private fun isAntigravityVersionNewer(candidate: String, current: String): Boolean {
+    fun parts(value: String) = Regex("\\d+").findAll(value).map { it.value.toIntOrNull() ?: 0 }.toList()
+    val left = parts(candidate)
+    val right = parts(current)
+    repeat(maxOf(left.size, right.size)) { index ->
+        val comparison = (left.getOrElse(index) { 0 }).compareTo(right.getOrElse(index) { 0 })
+        if (comparison != 0) return comparison > 0
+    }
+    return candidate != current && !candidate.contains("alpha", true) && !candidate.contains("rc", true)
+}
+// [FORK-END: upstream-v1.0.11-test-helpers]

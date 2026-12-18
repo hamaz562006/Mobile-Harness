@@ -8240,3 +8240,11 @@ private fun BrandMark(modifier: Modifier = Modifier, compact: Boolean = false) {
         )
     }
 }
+
+// [FORK-START: upstream-v1.0.11-test-helpers]
+/** The last [max] characters of [text] on one line, with a leading ellipsis when cut. */
+internal fun liveTail(text: String, max: Int): String {
+    val flat = text.replace(Regex("\\s+"), " ").trim()
+    return if (flat.length <= max) flat else "…" + flat.takeLast(max - 1).trimStart()
+}
+// [FORK-END: upstream-v1.0.11-test-helpers]

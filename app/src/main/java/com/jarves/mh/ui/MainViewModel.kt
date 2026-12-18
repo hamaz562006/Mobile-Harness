@@ -6503,3 +6503,51 @@ fun clearAgentProviderKind(kind: ProviderKind) {
         private const val TEST_OPENROUTER_MODEL = "stealth/ox-alpha"
     }
 }
+
+// [FORK-START: upstream-v1.0.11-test-helpers]
+/**
+ * Pulls model ids out of `agy models` output. Tolerates bullets ("*", "-", "•", ">"), a header
+ * line, and "Display Name (model-id)" rows so new model families appear as agy lists them.
+ */
+internal fun parseAntigravityModelList(lines: Sequence<String>): List<String> {
+    val id = Regex("[a-z0-9][a-z0-9._-]*[a-z0-9]")
+    val inParentheses = Regex("\\(([a-z0-9][a-z0-9._-]*[a-z0-9])\\)")
+    return lines.mapNotNull { raw ->
+        val line = raw.trim().trimStart('*', '-', '•', '>', '·', ' ', '\t').trim()
+        if (line.isEmpty() || line.endsWith(":") || line.startsWith("error", ignoreCase = true)) return@mapNotNull null
+        inParentheses.find(line)?.groupValues?.get(1)?.takeIf { it.contains('-') }
+            ?: line.split(Regex("\\s+"), limit = 2).first().takeIf { token ->
+                id.matches(token) && token.contains('-')
+            }
+    }.distinct().toList()
+}
+
+/** Bash script for the Files tab's "Commit & push" action. [message] is quoted safely. */
+internal fun gitCommitAndPushScript(message: String, ghPath: String): String {
+    val quotedMessage = "'" + message.replace("'", "'\\''") + "'"
+    return """
+        set -u
+        gh=${'$'}{MH_GH:-$ghPath}
+        if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+          echo "This project is not a Git repository."; exit 1
+        fi
+        login=""
+        if [ -x "${'$'}gh" ] && "${'$'}gh" auth status >/dev/null 2>&1; then
+          "${'$'}gh" auth setup-git >/dev/null 2>&1 || true
+          login=${'$'}("${'$'}gh" api user --jq .login 2>/dev/null || true)
+        fi
+        git config user.name >/dev/null 2>&1 || git config user.name "${'$'}{login:-Mobile Harness}"
+        git config user.email >/dev/null 2>&1 || git config user.email "${'$'}{login:-mobile-harness}@users.noreply.github.com"
+        git add -A || exit 1
+        if git diff --cached --quiet; then
+          echo "Nothing new to commit."
+        else
+          git commit -m $quotedMessage || exit 1
+        fi
+        if ! git remote get-url origin >/dev/null 2>&1; then
+          echo "No 'origin' remote is set. Add one with: git remote add origin <url>"; exit 1
+        fi
+        GIT_TERMINAL_PROMPT=0 git push -u origin HEAD
+    """.trimIndent() + "\n"
+}
+// [FORK-END: upstream-v1.0.11-test-helpers]
