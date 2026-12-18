@@ -5488,6 +5488,7 @@ private fun AndroidDashboardScreen(
                     onClearReleaseSigning = onClearReleaseSigning,
                     // [FORK-START: fork-release-generate]
                     onGenerateReleaseSigning = onGenerateReleaseSigning,
+                    onSetAndroidBuildMode = onSetAndroidBuildMode,
                     // [FORK-END: fork-release-generate]
                 )
                 AndroidDashboardSection.BUILD -> {
@@ -5831,6 +5832,7 @@ private fun ProfessionalAndroidOverview(
     onClearReleaseSigning: () -> Unit = {},
     // [FORK-START: fork-release-generate]
     onGenerateReleaseSigning: (String, String, String, String) -> Unit = { _, _, _, _ -> },
+    onSetAndroidBuildMode: (String) -> Unit = {},
     // [FORK-END: fork-release-generate]
 ) {
     val apk = state.androidApkInfo
@@ -5839,18 +5841,23 @@ private fun ProfessionalAndroidOverview(
     // 1) sources newer than this APK → Build & Run (rebuild, then install this selection)
     // 2) installed fingerprint matches → Run
     // 3) otherwise Install this APK as built
+    // [FORK-START: fork-release-mode]
+    val isReleaseMode = state.androidBuildMode == "release"
     val primaryAction = when {
+        isReleaseMode && (apk == null || apk.stale) -> AndroidAction.BUILD_RELEASE
         apk == null -> AndroidAction.BUILD
         apk.stale -> AndroidAction.BUILD_AND_RUN
         apk.installedMatches -> AndroidAction.RUN
         else -> AndroidAction.INSTALL
     }
     val primaryLabel = when (primaryAction) {
+        AndroidAction.BUILD_RELEASE -> R.string.build_release
         AndroidAction.BUILD -> R.string.build
         AndroidAction.INSTALL -> R.string.install
         AndroidAction.RUN -> R.string.run_app
         else -> R.string.build_and_run
     }
+    // [FORK-END: fork-release-mode]
     val statusTitle = when {
         state.androidBuildRunning -> androidStageLabel(state.androidBuildStage)
         state.androidBuildStage == AndroidBuildStage.FAILED -> stringResource(R.string.android_build_failed_title)
@@ -5942,13 +5949,21 @@ private fun ProfessionalAndroidOverview(
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(statusTitle, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                             Text(statusDescription, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-                            apk?.let {
+                            // [FORK-START: fork-release-mode]
+                            if (apk != null) {
                                 Text(
-                                    "${it.fileName} · ${formatFileSize(it.sizeBytes)}",
+                                    "${apk.fileName} · ${formatFileSize(apk.sizeBytes)}",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                                    fontSize = 11.sp,
+                                )
+                            } else {
+                                Text(
+                                    if (isReleaseMode) "app-release.apk" else "app-debug.apk",
                                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
                                     fontSize = 11.sp,
                                 )
                             }
+                            // [FORK-END: fork-release-mode]
                             estimateText?.let {
                                 Text(it, color = MaterialTheme.colorScheme.primary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                             }
@@ -5970,7 +5985,10 @@ private fun ProfessionalAndroidOverview(
                             onClick = { onAction(primaryAction) },
                             modifier = Modifier.fillMaxWidth().height(56.dp),
                         ) {
-                            Icon(Icons.Default.PlayArrow, null)
+                            Icon(
+                                if (primaryAction == AndroidAction.RUN) Icons.Default.PlayArrow else Icons.Default.Build,
+                                null,
+                            )
                             Spacer(Modifier.width(8.dp))
                             Text(stringResource(primaryLabel), fontWeight = FontWeight.SemiBold)
                         }
@@ -5986,30 +6004,30 @@ private fun ProfessionalAndroidOverview(
                                 // [FORK-END: fork-release-generate]
                             )
                         }
-                        // Debug vs Release
+                        // [FORK-START: fork-release-mode]
+                        // Debug vs Release mode selector
                         if (toolsInstalled && !state.androidBuildRunning) {
                             Row(
                                 Modifier.fillMaxWidth().padding(top = 8.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                OutlinedButton(
-                                    onClick = { onAction(AndroidAction.BUILD) },
+                                FilterChip(
+                                    selected = !isReleaseMode,
+                                    onClick = { onSetAndroidBuildMode("debug") },
+                                    leadingIcon = { Icon(Icons.Default.Build, null, Modifier.size(18.dp)) },
+                                    label = { Text(stringResource(R.string.build_debug)) },
                                     modifier = Modifier.weight(1f),
-                                ) {
-                                    Icon(Icons.Default.Build, null, Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(stringResource(R.string.build_debug))
-                                }
-                                OutlinedButton(
-                                    onClick = { onAction(AndroidAction.BUILD_RELEASE) },
+                                )
+                                FilterChip(
+                                    selected = isReleaseMode,
+                                    onClick = { onSetAndroidBuildMode("release") },
+                                    leadingIcon = { Icon(Icons.Default.Key, null, Modifier.size(18.dp)) },
+                                    label = { Text(stringResource(R.string.build_release)) },
                                     modifier = Modifier.weight(1f),
-                                ) {
-                                    Icon(Icons.Default.Key, null, Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(stringResource(R.string.build_release))
-                                }
+                                )
                             }
                         }
+                        // [FORK-END: fork-release-mode]
                         if (apk != null) {
                             TextButton(onClick = { onAction(AndroidAction.FORCE_BUILD) }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
                                 Text(stringResource(R.string.android_build_again))
@@ -7955,7 +7973,13 @@ private fun ReleaseSigningSection(
                 var createMode by rememberSaveable { mutableStateOf(!configured) }
                 var ownerName by rememberSaveable { mutableStateOf("1code harness") }
                 Text(
-                    stringResource(R.string.an_release_signing_help),
+                    if (createMode) {
+                        if (isFa) "کلید جدید ساخته و خودکار ذخیره می‌شود — نیازی به ثبت دستی بعدی نیست."
+                        else "A new keystore will be generated and saved automatically."
+                    } else {
+                        if (isFa) "برای استفاده از کلید موجود، ابتدا فایل .keystore را ایمپورت کنید."
+                        else "To use an existing key, import its .keystore file first."
+                    },
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -8038,7 +8062,7 @@ private fun ReleaseSigningSection(
                 // [FORK-START: fork-release-secure]
                 val effectiveKeyPass = keyPassword.ifBlank { storePassword }
                 val canCreate = createMode && keyAlias.isNotBlank() && storePassword.length >= 6 && effectiveKeyPass.length >= 6
-                val canImport = !createMode && (pendingKeystorePath != null || configured) && keyAlias.isNotBlank() && storePassword.isNotBlank()
+                val canImport = !createMode && pendingKeystorePath != null && keyAlias.isNotBlank() && storePassword.isNotBlank()
                 val canSave = if (createMode) canCreate else canImport
                 if (!createMode) {
                     pendingKeystoreName?.let { pickedName ->
@@ -8080,7 +8104,7 @@ private fun ReleaseSigningSection(
                 }
                 if (!canSave) {
                     val missing = buildList {
-                        if (!createMode && pendingKeystorePath == null && !configured) add("Keystore")
+                        if (!createMode && pendingKeystorePath == null) add(if (isFa) "فایل Keystore" else "Keystore file")
                         if (keyAlias.isBlank()) add("Alias")
                         if (createMode && storePassword.length < 6) add(if (isFa) "رمز حداقل ۶ کاراکتر" else "Password (min 6 chars)")
                         else if (!createMode && storePassword.isBlank()) add("Store password")

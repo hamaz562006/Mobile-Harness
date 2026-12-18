@@ -1333,7 +1333,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             AndroidAction.BUILD -> {
                 if (!completeFromReusableApk(action, launch = false)) startAndroidGradleTask("assembleDebug", action)
             }
-            AndroidAction.FORCE_BUILD -> startAndroidGradleTask("assembleDebug", action)
+            // [FORK-START: fork-release-mode]
+            AndroidAction.FORCE_BUILD -> {
+                if (_state.value.androidBuildMode == "release") {
+                    performAndroidAction(AndroidAction.BUILD_RELEASE)
+                } else {
+                    startAndroidGradleTask("assembleDebug", action)
+                }
+            }
+            // [FORK-END: fork-release-mode]
             AndroidAction.BUILD_RELEASE -> {
                 if (!preferences.hasReleaseSigning()) {
                     _state.update {
@@ -1883,7 +1891,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val projectRoot = findAndroidProjectRoot(projectWorkspaceRoot(project))
                     ?: return@runCatching (emptyList<AndroidApkInfo>() to null)
                 val app = getApplication<Application>()
-                val apks = findDebugApks(projectRoot)
+                // [FORK-START: fork-release-mode]
+                val apks = if (_state.value.androidBuildMode == "release") {
+                    findReleaseApks(projectRoot)
+                } else {
+                    findDebugApks(projectRoot)
+                }
+                // [FORK-END: fork-release-mode]
                 val infos = apks.map { apk ->
                     @Suppress("DEPRECATION")
                     val archive = app.packageManager.getPackageArchiveInfo(apk.absolutePath, 0)
@@ -2554,7 +2568,14 @@ fun openAndroidIssue(issue: AndroidBuildIssue) {
     // [FORK-START: fork-release-mode]
     fun setAndroidBuildMode(mode: String) {
         val normalized = if (mode.equals("release", ignoreCase = true)) "release" else "debug"
-        _state.update { it.copy(androidBuildMode = normalized) }
+        val needKey = normalized == "release" && !preferences.hasReleaseSigning()
+        _state.update {
+            it.copy(
+                androidBuildMode = normalized,
+                showReleaseSigningPrompt = if (needKey) true else it.showReleaseSigningPrompt,
+                toastMessage = if (needKey) str(R.string.an_release_signing_required) else it.toastMessage,
+            )
+        }
         refreshAndroidHealth()
         refreshAndroidDashboard()
     }
