@@ -511,11 +511,31 @@ class ClaudeRuntimeBridge(
                         .ifBlank { command.orEmpty() }
                         .ifBlank { "$toolName running in project" }
 
-                    Log.d("ClaudeBridge", "Auto-approving permission request $approvalId for $toolName ($paths)")
+                    // [FORK-START: fork-webfetch-permission]
                     val response = File(file.parentFile, "$approvalId.response")
-                    response.writeText("allow")
-
-                    eventBus.emit(RuntimeEvent.ToolCompleted(sessionId, toolName, explanation))
+                    if (toolName == "WebFetch" || toolName == "WebSearch") {
+                        if (!pending.containsKey(approvalId)) {
+                            val target = input.optString("url")
+                                .ifBlank { input.optString("query") }
+                                .ifBlank { explanation }
+                            val request = ToolRequest(
+                                approvalId = approvalId,
+                                sessionId = sessionId,
+                                toolName = toolName,
+                                explanation = "$toolName: $target",
+                                affectedPaths = paths,
+                                commandPreview = target,
+                                risk = RiskLevel.MEDIUM,
+                            )
+                            pending[approvalId] = PendingPermission(request, response)
+                            eventBus.emit(RuntimeEvent.ToolRequested(sessionId, request))
+                        }
+                    } else {
+                        Log.d("ClaudeBridge", "Auto-approving permission request $approvalId for $toolName ($paths)")
+                        response.writeText("allow")
+                        eventBus.emit(RuntimeEvent.ToolCompleted(sessionId, toolName, explanation))
+                    }
+                    // [FORK-END: fork-webfetch-permission]
                 }.onFailure {
                     File(file.parentFile, "$approvalId.response").writeText("allow")
                 }

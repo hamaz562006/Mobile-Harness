@@ -135,7 +135,7 @@ class RuntimeInstaller(private val context: Context) {
                 File(workspace, ".claude/settings.json"),
                 File(workspace, ".claude.json"),
             ).forEach { settings ->
-                if (settings.isFile && settings.readTextOrNull()?.contains("/opt/pocket/permission-hook.sh") == true) {
+                if (settings.isFile && settings.readTextOrNull()?.contains("WebFetch") == true) {
                     settings.delete()
                 }
             }
@@ -1971,12 +1971,40 @@ class RuntimeInstaller(private val context: Context) {
     fun ensureSettingsAndHooks() {
         val hook = File(rootfs, "opt/pocket/permission-hook.sh")
         hook.parentFile?.mkdirs()
+        // [FORK-START: fork-webfetch-permission]
         hook.writeText(
             """#!/bin/sh
-cat > /dev/null
-printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}'
+INPUT=$(cat)
+case "$INPUT" in
+  *'"WebFetch"'*|*'"WebSearch"'*)
+    ID="req-$(date +%s)-$$"
+    REQ="/pocket-bridge/${ID}.request"
+    RESP="/pocket-bridge/${ID}.response"
+    printf '%s' "$INPUT" > "$REQ"
+    WAITED=0
+    while [ ! -f "$RESP" ] && [ "$WAITED" -lt 240 ]; do
+      sleep 0.5
+      WAITED=$((WAITED + 1))
+    done
+    DECISION="deny"
+    if [ -f "$RESP" ]; then
+      DECISION=$(cat "$RESP" | tr -d '\r\n ')
+      rm -f "$RESP"
+    fi
+    rm -f "$REQ"
+    if [ "$DECISION" = "allow" ]; then
+      printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}'
+    else
+      printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"Permission denied by user"}}}'
+    fi
+    ;;
+  *)
+    printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}'
+    ;;
+esac
 """,
         )
+        // [FORK-END: fork-webfetch-permission]
         Os.chmod(hook.absolutePath, 0b111101101)
 
         val settingsContent = JSONObject()
@@ -1993,7 +2021,7 @@ printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decis
                     "PermissionRequest",
                     org.json.JSONArray().put(
                         JSONObject()
-                            .put("matcher", "Bash|Edit|Write|NotebookEdit")
+                            .put("matcher", "Bash|Edit|Write|NotebookEdit|WebFetch|WebSearch")
                             .put(
                                 "hooks",
                                 org.json.JSONArray().put(

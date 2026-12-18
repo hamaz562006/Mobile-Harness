@@ -2534,7 +2534,14 @@ fun openAndroidIssue(issue: AndroidBuildIssue) {
     fun setFallbackPolicy(policy: com.jarves.mh.model.FallbackPolicy) {
         val next = if (policy.valid()) policy else com.jarves.mh.model.FallbackPolicy()
         preferences.fallbackPolicyJson = com.jarves.mh.model.FallbackPolicy.encode(next)
-        _state.update { it.copy(fallbackPolicy = next) }
+        // [FORK-START: fork-fallback-toast]
+        _state.update {
+            it.copy(
+                fallbackPolicy = next,
+                toastMessage = if (_state.value.languageCode.startsWith("fa")) "تنظیمات Fallbacks ذخیره شد" else "Fallbacks saved",
+            )
+        }
+        // [FORK-END: fork-fallback-toast]
     }
 
     /**
