@@ -1599,6 +1599,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             var buildWorkspace: File? = null
             var finalOutput = ""
             var finalExitCode = -1
+            // [FORK-START: fork-release-proot-stage]
+            var tempProotKeystore: File? = null
+            // [FORK-END: fork-release-proot-stage]
             runCatching {
                 val installed = installer.installedRuntime()
                 val workspace = findAndroidProjectRoot(projectWorkspaceRoot(project))
@@ -1609,9 +1612,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val alias = preferences.releaseKeyAlias
                     val storePass = vault.get("android-release-store").orEmpty()
                     val keyPass = vault.get("android-release-key").orEmpty().ifBlank { storePass }
+                    // [FORK-START: fork-release-proot-stage]
                     if (store.isNotBlank() && alias.isNotBlank() && storePass.isNotBlank() && File(store).isFile) {
-                        ReleaseSigningProps(store, storePass, alias, keyPass)
+                        val stagedDir = File(installed.rootfs, "root").apply { mkdirs() }
+                        val staged = File(stagedDir, ".pocketdev-release-${System.nanoTime()}.keystore")
+                        File(store).copyTo(staged, overwrite = true)
+                        staged.setReadable(false, false)
+                        staged.setReadable(true, true)
+                        staged.setWritable(false, false)
+                        staged.setWritable(true, true)
+                        tempProotKeystore = staged
+                        ReleaseSigningProps("/root/${staged.name}", storePass, alias, keyPass)
                     } else null
+                    // [FORK-END: fork-release-proot-stage]
                 } else null
                 val command = androidGradleCommand(workspace, task, signing)
                 _state.update {
@@ -1724,6 +1737,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 finishAndroidBuildForegroundService(project, message, failed = !cancelled, cancelled = cancelled)
             }.also {
+                // [FORK-START: fork-release-proot-stage]
+                runCatching { tempProotKeystore?.delete() }
+                tempProotKeystore = null
+                // [FORK-END: fork-release-proot-stage]
                 androidBuildProcess = null
                 androidBuildStopRequested = false
                 RuntimeTaskController.stopAction = null
