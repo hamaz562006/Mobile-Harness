@@ -303,6 +303,9 @@ data class AppUiState(
     /** Bumps when providers are added/removed so Agent UI refreshes badges. */
     val providerConfigEpoch: Int = 0,
     val releaseSigningConfigured: Boolean = false,
+    // [FORK-START: fork-release-mode]
+    val androidBuildMode: String = "debug",
+    // [FORK-END: fork-release-mode]
     /** When true, expand the release-signing card (user tapped Release without keys). */
     val showReleaseSigningPrompt: Boolean = false,
     val themeMode: com.jarves.mh.ui.theme.AppThemeMode = com.jarves.mh.ui.theme.AppThemeMode.DARK,
@@ -2178,12 +2181,32 @@ fun openAndroidIssue(issue: AndroidBuildIssue) {
                 if (installAllowed) AndroidHealthStatus.PASSED else AndroidHealthStatus.FAILED,
                 if (installAllowed) AndroidHealthFix.NONE else AndroidHealthFix.OPEN_INSTALL_SETTINGS,
             )
-            val apk = root?.let(::findDebugApk)
-            checks += AndroidHealthCheck(
-                "apk", str(R.string.an_health_apk_title),
-                when { apk == null -> str(R.string.an_health_apk_missing); isDebugApkStale(root, apk) -> str(R.string.an_health_apk_stale); else -> str(R.string.an_health_apk_ok) },
-                when { apk == null -> AndroidHealthStatus.WARNING; isDebugApkStale(root, apk) -> AndroidHealthStatus.WARNING; else -> AndroidHealthStatus.PASSED },
-            )
+            // [FORK-START: fork-release-mode]
+            val isReleaseMode = _state.value.androidBuildMode == "release"
+            if (isReleaseMode) {
+                val hasKey = preferences.hasReleaseSigning()
+                checks += AndroidHealthCheck(
+                    "release_signing",
+                    str(R.string.an_release_signing_title),
+                    if (hasKey) str(R.string.an_release_signing_ready) else str(R.string.an_release_signing_needed),
+                    if (hasKey) AndroidHealthStatus.PASSED else AndroidHealthStatus.FAILED,
+                )
+                val releaseApk = root?.let { findReleaseApks(it).firstOrNull() }
+                checks += AndroidHealthCheck(
+                    "apk",
+                    "Release APK (app-release.apk)",
+                    if (releaseApk != null) releaseApk.name else "app-release.apk not built yet",
+                    if (releaseApk != null) AndroidHealthStatus.PASSED else AndroidHealthStatus.WARNING,
+                )
+            } else {
+                val apk = root?.let(::findDebugApk)
+                checks += AndroidHealthCheck(
+                    "apk", str(R.string.an_health_apk_title),
+                    when { apk == null -> str(R.string.an_health_apk_missing); isDebugApkStale(root, apk) -> str(R.string.an_health_apk_stale); else -> str(R.string.an_health_apk_ok) },
+                    when { apk == null -> AndroidHealthStatus.WARNING; isDebugApkStale(root, apk) -> AndroidHealthStatus.WARNING; else -> AndroidHealthStatus.PASSED },
+                )
+            }
+            // [FORK-END: fork-release-mode]
             _state.update { it.copy(androidHealthRunning = false, androidHealthChecks = checks) }
         }
     }
@@ -2528,21 +2551,38 @@ fun openAndroidIssue(issue: AndroidBuildIssue) {
 
     /** Fully remove provider configuration + all API keys for [kind] on the current agent. */
     
+    // [FORK-START: fork-release-mode]
+    fun setAndroidBuildMode(mode: String) {
+        val normalized = if (mode.equals("release", ignoreCase = true)) "release" else "debug"
+        _state.update { it.copy(androidBuildMode = normalized) }
+        refreshAndroidHealth()
+        refreshAndroidDashboard()
+    }
+    // [FORK-END: fork-release-mode]
+
     fun saveReleaseSigning(
         keystorePath: String,
         storePassword: String,
         keyAlias: String,
         keyPassword: String,
     ) {
-        val src = File(keystorePath)
-        if (!src.isFile) {
+        // [FORK-START: fork-release-secure]
+        val destDir = File(getApplication<Application>().noBackupFilesDir, "release-signing").apply { mkdirs() }
+        val dest = File(destDir, "release.keystore")
+        if (keystorePath.isNotBlank()) {
+            val src = File(keystorePath)
+            if (!src.isFile) {
+                _state.update { it.copy(toastMessage = str(R.string.an_release_keystore_missing)) }
+                return
+            }
+            if (src.absolutePath != dest.absolutePath) {
+                src.copyTo(dest, overwrite = true)
+            }
+            preferences.releaseKeystorePath = dest.absolutePath
+        } else if (!preferences.hasReleaseSigning()) {
             _state.update { it.copy(toastMessage = str(R.string.an_release_keystore_missing)) }
             return
         }
-        val destDir = File(getApplication<Application>().filesDir, "release-signing").apply { mkdirs() }
-        val dest = File(destDir, "release.keystore")
-        src.copyTo(dest, overwrite = true)
-        preferences.releaseKeystorePath = dest.absolutePath
         preferences.releaseKeyAlias = keyAlias.trim()
         if (storePassword.isNotBlank()) vault.put("android-release-store", storePassword)
         if (keyPassword.isNotBlank()) vault.put("android-release-key", keyPassword)
@@ -2554,21 +2594,31 @@ fun openAndroidIssue(issue: AndroidBuildIssue) {
                 showReleaseSigningPrompt = false,
             )
         }
+        if (_state.value.androidBuildMode == "release") {
+            refreshAndroidHealth()
+            refreshAndroidDashboard()
+        }
+        // [FORK-END: fork-release-secure]
     }
 
     fun clearReleaseSigning() {
+        // [FORK-START: fork-release-secure]
+        val oldPath = preferences.releaseKeystorePath
+        if (oldPath.isNotBlank()) runCatching { File(oldPath).delete() }
+        runCatching { File(getApplication<Application>().noBackupFilesDir, "release-signing/release.keystore").delete() }
+        runCatching { File(getApplication<Application>().filesDir, "release-signing/release.keystore").delete() }
+        // [FORK-END: fork-release-secure]
         preferences.releaseKeystorePath = ""
         preferences.releaseKeyAlias = ""
         vault.clearProvider("android-release-store")
         vault.clearProvider("android-release-key")
-        // also remove single-slot secrets if put() was used
-        runCatching { vault.put("android-release-store", "") }
         _state.update {
             it.copy(
                 releaseSigningConfigured = false,
                 toastMessage = str(R.string.an_release_signing_cleared),
             )
         }
+        if (_state.value.androidBuildMode == "release") refreshAndroidHealth()
     }
 
 fun clearAgentProviderKind(kind: ProviderKind) {
@@ -3637,6 +3687,7 @@ fun clearAgentProviderKind(kind: ProviderKind) {
     fun openProject(project: Project) {
         val current = _state.value
         if (current.activeProject?.id == project.id) {
+            touchProject(project.id)
             _state.update {
                 it.copy(
                     workspaceVisible = true,
@@ -6439,14 +6490,45 @@ fun clearAgentProviderKind(kind: ProviderKind) {
     private fun touchProject(projectId: String) {
         val now = System.currentTimeMillis()
         _state.update { current ->
+            // [FORK-START: fork-project-sort]
             val updatedProjects = current.projects.map { p ->
                 if (p.id == projectId) p.copy(updatedAtMillis = now) else p
-            }
+            }.sortedByDescending { it.updatedAtMillis }
+            // [FORK-END: fork-project-sort]
             val active = if (current.activeProject?.id == projectId) current.activeProject?.copy(updatedAtMillis = now) else current.activeProject
             current.copy(projects = updatedProjects, activeProject = active)
         }
         preferences.saveProjects(_state.value.projects)
     }
+
+    // [FORK-START: fork-chat-actions]
+    fun clearActiveChat() {
+        if (_state.value.isRunning) return
+        _state.update { it.copy(messages = emptyList(), liveProcess = emptyList(), liveThinking = false) }
+        persistMessages(includeLiveProcess = false)
+    }
+
+    fun deleteChatMessage(messageId: String) {
+        if (_state.value.isRunning) return
+        _state.update { current ->
+            current.copy(messages = current.messages.filterNot { it.id == messageId })
+        }
+        persistMessages(includeLiveProcess = false)
+    }
+
+    fun editChatMessage(messageId: String, newText: String) {
+        val trimmed = newText.trim()
+        if (trimmed.isEmpty() || _state.value.isRunning) return
+        _state.update { current ->
+            current.copy(
+                messages = current.messages.map { msg ->
+                    if (msg.id == messageId) msg.copy(text = trimmed) else msg
+                },
+            )
+        }
+        persistMessages(includeLiveProcess = false)
+    }
+    // [FORK-END: fork-chat-actions]
 
     private fun persistMessages(includeLiveProcess: Boolean = true) {
         val current = _state.value

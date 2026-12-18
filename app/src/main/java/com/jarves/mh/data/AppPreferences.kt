@@ -554,10 +554,13 @@ class AppPreferences(private val context: Context) {
             preferences.edit().putString("projects_json_corrupt_backup", raw).apply()
             android.util.Log.w("AppPreferences", "Skipped unreadable project entries; original kept as backup")
         }
-        if (needsSave && list.isNotEmpty() && !droppedEntries) {
-            saveProjects(list)
+        // [FORK-START: fork-project-sort]
+        val sorted = list.sortedByDescending { it.updatedAtMillis }
+        if (needsSave && sorted.isNotEmpty() && !droppedEntries) {
+            saveProjects(sorted)
         }
-        return list
+        return sorted
+        // [FORK-END: fork-project-sort]
     }
 
     private val chatsDir = File(context.filesDir, "chats").also { it.mkdirs() }

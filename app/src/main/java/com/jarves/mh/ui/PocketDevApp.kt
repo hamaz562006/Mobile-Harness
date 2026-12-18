@@ -430,6 +430,11 @@ fun PocketDevApp(viewModel: MainViewModel = viewModel()) {
             onSend = viewModel::sendPrompt,
             onStop = viewModel::stopTask,
             onSteerFollowUp = viewModel::steerQueuedFollowUp,
+            // [FORK-START: fork-chat-actions]
+            onClearChat = viewModel::clearActiveChat,
+            onDeleteMessage = viewModel::deleteChatMessage,
+            onEditMessage = viewModel::editChatMessage,
+            // [FORK-END: fork-chat-actions]
             onRemoveFollowUp = viewModel::removeQueuedFollowUp,
             onApproval = viewModel::answerApproval,
             onRefreshFiles = viewModel::refreshProjectFiles,
@@ -484,6 +489,7 @@ fun PocketDevApp(viewModel: MainViewModel = viewModel()) {
             onFixAndroidBuildIssue = viewModel::fixAndroidBuildIssue,
             onSaveReleaseSigning = viewModel::saveReleaseSigning,
             onClearReleaseSigning = viewModel::clearReleaseSigning,
+            onSetAndroidBuildMode = viewModel::setAndroidBuildMode,
             onSelectAndroidApk = viewModel::selectAndroidApk,
             onAndroidHealthFix = viewModel::performAndroidHealthFix,
             onRefreshAndroidHealth = viewModel::refreshAndroidHealth,
@@ -4736,6 +4742,11 @@ private fun WorkspaceScreen(
     onSend: (String) -> Unit,
     onStop: () -> Unit,
     onSteerFollowUp: (String) -> Unit,
+    // [FORK-START: fork-chat-actions]
+    onClearChat: () -> Unit = {},
+    onDeleteMessage: (String) -> Unit = {},
+    onEditMessage: (String, String) -> Unit = { _, _ -> },
+    // [FORK-END: fork-chat-actions]
     onRemoveFollowUp: (String) -> Unit,
     onApproval: (Boolean) -> Unit,
     onRefreshFiles: () -> Unit,
@@ -4790,6 +4801,7 @@ private fun WorkspaceScreen(
     onFixAndroidBuildIssue: (AndroidBuildIssue) -> Unit,
     onSaveReleaseSigning: (String, String, String, String) -> Unit = { _, _, _, _ -> },
     onClearReleaseSigning: () -> Unit = {},
+    onSetAndroidBuildMode: (String) -> Unit = {},
     onSelectAndroidApk: (String) -> Unit,
     onAndroidHealthFix: (AndroidHealthFix) -> Unit,
     onRefreshAndroidHealth: () -> Unit,
@@ -4977,6 +4989,7 @@ private fun WorkspaceScreen(
             onFixBuildIssue = onFixAndroidBuildIssue,
             onSaveReleaseSigning = onSaveReleaseSigning,
             onClearReleaseSigning = onClearReleaseSigning,
+            onSetAndroidBuildMode = onSetAndroidBuildMode,
             onSelectApk = onSelectAndroidApk,
             onHealthFix = onAndroidHealthFix,
             onRefreshHealth = onRefreshAndroidHealth,
@@ -5164,6 +5177,11 @@ private fun WorkspaceScreen(
                     queuedFollowUps = state.queuedFollowUps,
                     onSteerFollowUp = onSteerFollowUp,
                     onRemoveFollowUp = onRemoveFollowUp,
+                    // [FORK-START: fork-chat-actions]
+                    onClearChat = onClearChat,
+                    onDeleteMessage = onDeleteMessage,
+                    onEditMessage = onEditMessage,
+                    // [FORK-END: fork-chat-actions]
                 )
                 WorkspaceTab.FILES -> FilesTab(
                     files = state.workspaceFiles,
@@ -5335,6 +5353,7 @@ private fun AndroidDashboardScreen(
     onFixBuildIssue: (AndroidBuildIssue) -> Unit,
     onSaveReleaseSigning: (keystorePath: String, storePassword: String, keyAlias: String, keyPassword: String) -> Unit = { _, _, _, _ -> },
     onClearReleaseSigning: () -> Unit = {},
+    onSetAndroidBuildMode: (String) -> Unit = {},
     onSelectApk: (String) -> Unit,
     onHealthFix: (AndroidHealthFix) -> Unit,
     onRefreshHealth: () -> Unit,
@@ -5509,6 +5528,25 @@ private fun AndroidDashboardScreen(
                             }
                         }
                         item {
+                            // [FORK-START: fork-release-mode]
+                            Row(
+                                Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                FilterChip(
+                                    selected = state.androidBuildMode != "release",
+                                    onClick = { onSetAndroidBuildMode("debug") },
+                                    label = { Text("Debug") },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                FilterChip(
+                                    selected = state.androidBuildMode == "release",
+                                    onClick = { onSetAndroidBuildMode("release") },
+                                    label = { Text("Release (app-release.apk)") },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            // [FORK-END: fork-release-mode]
                             ReleaseSigningSection(
                                 configured = state.releaseSigningConfigured,
                                 forceExpanded = state.showReleaseSigningPrompt,
@@ -6819,6 +6857,11 @@ private fun ChatTab(
     readOnly: Boolean = false,
     readOnlyBlocked: Boolean = false,
     onContinueHere: () -> Unit = {},
+    // [FORK-START: fork-chat-actions]
+    onClearChat: () -> Unit = {},
+    onDeleteMessage: (String) -> Unit = {},
+    onEditMessage: (String, String) -> Unit = { _, _ -> },
+    // [FORK-END: fork-chat-actions]
 ) {
     val view = LocalView.current
     // Keep the screen on while the selected agent is working in this chat. Released automatically
@@ -6835,7 +6878,47 @@ private fun ChatTab(
             !listState.canScrollForward
         }
     }
+    // [FORK-START: fork-chat-actions]
+    var confirmClearChat by remember { mutableStateOf(false) }
+    val chatCtx = LocalContext.current
+    val isFaChat = stateIsFa(chatCtx)
+    if (confirmClearChat) {
+        AlertDialog(
+            onDismissRequest = { confirmClearChat = false },
+            title = { Text(if (isFaChat) "پاک کردن کل چت؟" else "Clear entire chat?") },
+            text = { Text(if (isFaChat) "تمام پیام‌های این گفتگو حذف می‌شوند." else "All messages in this chat will be removed.") },
+            confirmButton = {
+                TextButton(onClick = { confirmClearChat = false; onClearChat() }) {
+                    Text(if (isFaChat) "پاک کردن" else "Clear", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearChat = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
+    }
+    // [FORK-END: fork-chat-actions]
     Column(Modifier.fillMaxSize().imePadding()) {
+        // [FORK-START: fork-chat-actions]
+        if (messages.isNotEmpty() && !readOnly && !isRunning) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(onClick = { confirmClearChat = true }) {
+                    Icon(Icons.Default.Delete, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        if (isFaChat) "پاک کردن چت" else "Clear chat",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        }
+        // [FORK-END: fork-chat-actions]
         Box(Modifier.weight(1f)) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
@@ -6847,7 +6930,17 @@ private fun ChatTab(
                     if (message.workItems.isNotEmpty()) {
                         WorkBlockCard(message)
                     } else {
-                        MessageBubble(message, onRunInTerminal, onOpenAttachment)
+                        // [FORK-START: fork-chat-actions]
+                        MessageBubble(
+                            message = message,
+                            onRunInTerminal = onRunInTerminal,
+                            onOpenAttachment = onOpenAttachment,
+                            canModify = !readOnly && !isRunning,
+                            onDelete = { onDeleteMessage(message.id) },
+                            onEdit = { updated -> onEditMessage(message.id, updated) },
+                            onResend = if (message.fromUser) ({ onSend(message.text) }) else null,
+                        )
+                        // [FORK-END: fork-chat-actions]
                     }
                 }
                 if (liveProcess.isNotEmpty() || thinkingActive) {
@@ -7533,7 +7626,53 @@ private fun formatDuration(totalSeconds: Long): String = when {
 }
 
 @Composable
-private fun MessageBubble(message: ChatMessage, onRunInTerminal: (String) -> Unit, onOpenAttachment: (ChatAttachment) -> Unit) {
+private fun MessageBubble(
+    message: ChatMessage,
+    onRunInTerminal: (String) -> Unit,
+    onOpenAttachment: (ChatAttachment) -> Unit,
+    // [FORK-START: fork-chat-actions]
+    canModify: Boolean = false,
+    onDelete: () -> Unit = {},
+    onEdit: (String) -> Unit = {},
+    onResend: (() -> Unit)? = null,
+    // [FORK-END: fork-chat-actions]
+) {
+    // [FORK-START: fork-chat-actions]
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val isFa = stateIsFa(context)
+    var editing by remember { mutableStateOf(false) }
+    var draftEdit by remember(message.id, message.text) { mutableStateOf(message.text) }
+    if (editing) {
+        AlertDialog(
+            onDismissRequest = { editing = false },
+            title = { Text(if (isFa) "ویرایش پیام" else "Edit message") },
+            text = {
+                OutlinedTextField(
+                    value = draftEdit,
+                    onValueChange = { draftEdit = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 2,
+                    maxLines = 8,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (draftEdit.isNotBlank()) onEdit(draftEdit)
+                        editing = false
+                    },
+                    enabled = draftEdit.isNotBlank(),
+                ) { Text(if (isFa) "ذخیره" else "Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editing = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
+    }
+    // [FORK-END: fork-chat-actions]
     val displayedText = if (!message.fromUser && message.text == "Hi! Tell me what you want to build or change.") {
         stringResource(R.string.chat_welcome)
     } else {
@@ -7581,6 +7720,47 @@ private fun MessageBubble(message: ChatMessage, onRunInTerminal: (String) -> Uni
                         }
                     }
                 }
+                // [FORK-START: fork-chat-actions]
+                if (message.text.isNotBlank()) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IconButton(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(message.text))
+                                Toast.makeText(context, if (isFa) "کپی شد" else "Copied", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.size(30.dp),
+                        ) {
+                            Icon(Icons.Default.ContentCopy, if (isFa) "کپی" else "Copy", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (canModify) {
+                            IconButton(
+                                onClick = { draftEdit = message.text; editing = true },
+                                modifier = Modifier.size(30.dp),
+                            ) {
+                                Icon(Icons.Default.Edit, if (isFa) "ویرایش" else "Edit", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            if (onResend != null) {
+                                IconButton(
+                                    onClick = onResend,
+                                    modifier = Modifier.size(30.dp),
+                                ) {
+                                    Icon(Icons.Default.Refresh, if (isFa) "ارسال مجدد" else "Resend", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                            IconButton(
+                                onClick = onDelete,
+                                modifier = Modifier.size(30.dp),
+                            ) {
+                                Icon(Icons.Default.Delete, if (isFa) "حذف" else "Delete", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+                // [FORK-END: fork-chat-actions]
                 Spacer(Modifier.height(4.dp))
             }
         }
@@ -7694,18 +7874,30 @@ private fun ReleaseSigningSection(
         if (forceExpanded) expanded = true
     }
 
-    val pickKeystore = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+    // [FORK-START: fork-release-secure]
+    var pendingKeystoreName by rememberSaveable { mutableStateOf<String?>(null) }
+    val pickKeystore = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         runCatching {
-            val dir = java.io.File(context.filesDir, "release-signing").apply { mkdirs() }
+            val dir = java.io.File(context.noBackupFilesDir, "release-signing").apply { mkdirs() }
             val dest = java.io.File(dir, "import-${System.currentTimeMillis()}.keystore")
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                dest.outputStream().use { output -> input.copyTo(output) }
+            val input = context.contentResolver.openInputStream(uri)
+                ?: error("Could not read selected file")
+            input.use { src ->
+                dest.outputStream().use { out -> src.copyTo(out) }
+            }
+            if (dest.length() == 0L) {
+                dest.delete()
+                error("Selected keystore file is empty")
             }
             pendingKeystorePath = dest.absolutePath
+            pendingKeystoreName = uri.lastPathSegment?.substringAfterLast('/') ?: dest.name
             expanded = true
+        }.onFailure { err ->
+            Toast.makeText(context, err.message ?: "Could not import keystore", Toast.LENGTH_LONG).show()
         }
     }
+    // [FORK-END: fork-release-secure]
 
     Card(
         Modifier.fillMaxWidth(),
@@ -7736,7 +7928,7 @@ private fun ReleaseSigningSection(
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                OutlinedButton(onClick = { pickKeystore.launch("*/*") }, modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(onClick = { pickKeystore.launch(arrayOf("*/*")) }, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Default.Key, null)
                     Spacer(Modifier.width(6.dp))
                     Text(
@@ -7767,18 +7959,30 @@ private fun ReleaseSigningSection(
                     visualTransformation = PasswordVisualTransformation(),
                     modifier = Modifier.fillMaxWidth(),
                 )
+                // [FORK-START: fork-release-secure]
+                val canSave = (pendingKeystorePath != null || configured) &&
+                    keyAlias.isNotBlank() &&
+                    storePassword.isNotBlank()
+                pendingKeystoreName?.let { pickedName ->
+                    Text(
+                        pickedName,
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = {
-                            val path = pendingKeystorePath
-                            if (path != null && keyAlias.isNotBlank() && storePassword.isNotBlank()) {
-                                onSave(path, storePassword, keyAlias, keyPassword.ifBlank { storePassword })
+                            val path = pendingKeystorePath.orEmpty()
+                            if (canSave) {
+                                onSave(path, storePassword, keyAlias.trim(), keyPassword.ifBlank { storePassword })
                                 storePassword = ""
                                 keyPassword = ""
                                 pendingKeystorePath = null
+                                pendingKeystoreName = null
                             }
                         },
-                        enabled = pendingKeystorePath != null && keyAlias.isNotBlank() && storePassword.isNotBlank(),
+                        enabled = canSave,
                         modifier = Modifier.weight(1f),
                     ) { Text(stringResource(R.string.an_release_save_signing)) }
                     if (configured) {
@@ -7787,6 +7991,20 @@ private fun ReleaseSigningSection(
                         }
                     }
                 }
+                if (!canSave) {
+                    val missing = buildList {
+                        if (pendingKeystorePath == null && !configured) add("Keystore")
+                        if (keyAlias.isBlank()) add("Alias")
+                        if (storePassword.isBlank()) add("Store password")
+                    }.joinToString(" · ")
+                    Text(
+                        if (stateIsFa(context)) "برای فعال شدن ذخیره وارد کنید: $missing"
+                        else "Required to enable Save: $missing",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                // [FORK-END: fork-release-secure]
             }
         }
     }
@@ -8327,3 +8545,10 @@ internal fun liveTail(text: String, max: Int): String {
     return if (flat.length <= max) flat else "…" + flat.takeLast(max - 1).trimStart()
 }
 // [FORK-END: upstream-v1.0.11-test-helpers]
+
+// [FORK-START: fork-release-secure]
+private fun stateIsFa(context: android.content.Context): Boolean {
+    val lang = context.resources.configuration.locales[0]?.language.orEmpty()
+    return lang.startsWith("fa", ignoreCase = true)
+}
+// [FORK-END: fork-release-secure]
