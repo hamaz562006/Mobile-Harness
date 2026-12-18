@@ -181,10 +181,18 @@ internal class LocalFormatGateway(
         val message = source.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message") ?: JSONObject()
         val content = JSONArray()
         // [FORK-START: fork-null-text-guard]
-        val text = if (message.isNull("content")) "" else message.optString("content").takeUnless { it == "null" }.orEmpty()
-        // [FORK-END: fork-null-text-guard]
-        if (text.isNotBlank()) content.put(JSONObject().put("type", "text").put("text", text))
+        val rawContent = if (message.isNull("content")) "" else message.optString("content").takeUnless { it == "null" }.orEmpty()
         val calls = message.optJSONArray("tool_calls") ?: JSONArray()
+        val reasoningFallback = if (rawContent.isBlank() && calls.length() == 0 && !message.isNull("reasoning_content")) {
+            message.optString("reasoning_content").takeUnless { it == "null" }.orEmpty()
+        } else ""
+        val text = rawContent.ifBlank { reasoningFallback }
+        if (text.isNotBlank()) {
+            content.put(JSONObject().put("type", "text").put("text", text))
+        } else if (calls.length() == 0) {
+            content.put(JSONObject().put("type", "text").put("text", " "))
+        }
+        // [FORK-END: fork-null-text-guard]
         for (index in 0 until calls.length()) {
             val call = calls.getJSONObject(index)
             val function = call.optJSONObject("function") ?: JSONObject()

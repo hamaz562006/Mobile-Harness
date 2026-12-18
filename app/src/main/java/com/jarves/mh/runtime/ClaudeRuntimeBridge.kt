@@ -566,9 +566,7 @@ class ClaudeRuntimeBridge(
                         streamedThinking.append(it)
                         emitReasoningSummary(sessionId, streamedThinking.toString())
                     }
-                    // [FORK-START: fork-null-text-guard]
-                    "text_delta", "" -> if (!delta.isNull("text")) delta.optString("text").takeIf { it.isNotEmpty() && it != "null" }?.let {
-                    // [FORK-END: fork-null-text-guard]
+                    "text_delta", "" -> delta.optString("text").takeIf(String::isNotEmpty)?.let {
                         streamedText.append(it)
                         eventBus.emit(RuntimeEvent.AssistantDelta(sessionId, it))
                     }
@@ -587,10 +585,8 @@ class ClaudeRuntimeBridge(
                 for (index in 0 until content.length()) {
                     val block = content.optJSONObject(index) ?: continue
                     when (block.optString("type")) {
-                        // [FORK-START: fork-null-text-guard]
-                        "text" -> if (streamedText.isEmpty() && !block.isNull("text")) {
+                        "text" -> if (streamedText.isEmpty()) {
                             block.optString("text").takeIf { it.isNotBlank() && it != "null" }?.let {
-                        // [FORK-END: fork-null-text-guard]
                                 eventBus.emit(RuntimeEvent.AssistantDelta(sessionId, it))
                             }
                         }
