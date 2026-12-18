@@ -76,10 +76,8 @@ class MainActivity : ComponentActivity() {
                 LocaleHelper.applyLanguage(context, state.languageCode)
             }
             val localizedConfiguration = localizedContext.resources.configuration
-            // [FORK-START: fork-force-rtl]
             val layoutDirection: LayoutDirection =
-                if (state.forceRtl || localizedConfiguration.layoutDirection == android.view.View.LAYOUT_DIRECTION_RTL) Rtl else Ltr
-            // [FORK-END: fork-force-rtl]
+                if (localizedConfiguration.layoutDirection == android.view.View.LAYOUT_DIRECTION_RTL) Rtl else Ltr
             CompositionLocalProvider(
                 LocalContext provides localizedContext,
                 LocalConfiguration provides localizedConfiguration,

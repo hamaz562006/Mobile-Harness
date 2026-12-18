@@ -434,6 +434,7 @@ fun PocketDevApp(viewModel: MainViewModel = viewModel()) {
             onClearChat = viewModel::clearActiveChat,
             onDeleteMessage = viewModel::deleteChatMessage,
             onEditMessage = viewModel::editChatMessage,
+            onDeleteChat = viewModel::deleteChat,
             // [FORK-END: fork-chat-actions]
             onRemoveFollowUp = viewModel::removeQueuedFollowUp,
             onApproval = viewModel::answerApproval,
@@ -4752,6 +4753,7 @@ private fun WorkspaceScreen(
     onClearChat: () -> Unit = {},
     onDeleteMessage: (String) -> Unit = {},
     onEditMessage: (String, String) -> Unit = { _, _ -> },
+    onDeleteChat: (String) -> Unit = {},
     // [FORK-END: fork-chat-actions]
     onRemoveFollowUp: (String) -> Unit,
     onApproval: (Boolean) -> Unit,
@@ -5051,6 +5053,9 @@ private fun WorkspaceScreen(
                 showChats = false
                 selectedTab = WorkspaceTab.CHAT
             },
+            // [FORK-START: fork-delete-chat]
+            onDeleteChat = onDeleteChat,
+            // [FORK-END: fork-delete-chat]
         )
     }
     state.pendingTerminalCommand?.let { command ->
@@ -5193,6 +5198,7 @@ private fun WorkspaceScreen(
                     onClearChat = onClearChat,
                     onDeleteMessage = onDeleteMessage,
                     onEditMessage = onEditMessage,
+                    forceRtl = state.forceRtl,
                     // [FORK-END: fork-chat-actions]
                 )
                 WorkspaceTab.FILES -> FilesTab(
@@ -5282,6 +5288,9 @@ private fun ChatSwitcherDialog(
     onCreate: () -> Unit,
     onSwitch: (String) -> Unit,
     allowCreate: Boolean = true,
+    // [FORK-START: fork-delete-chat]
+    onDeleteChat: (String) -> Unit = {},
+    // [FORK-END: fork-delete-chat]
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -5317,6 +5326,20 @@ private fun ChatSwitcherDialog(
                                     )
                                 }
                                 if (chat.id == activeChatId) Icon(Icons.Default.Check, stringResource(R.string.ws_current), tint = PocketGreen)
+                                // [FORK-START: fork-delete-chat]
+                                IconButton(
+                                    onClick = { if (switchingEnabled) onDeleteChat(chat.id) },
+                                    enabled = switchingEnabled,
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.Delete,
+                                        contentDescription = if (stateIsFa(LocalContext.current)) "حذف گفتگو" else "Delete chat",
+                                        tint = MaterialTheme.colorScheme.error.copy(alpha = if (switchingEnabled) 1f else 0.4f),
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                                // [FORK-END: fork-delete-chat]
                             }
                         }
                     }
@@ -6906,6 +6929,7 @@ private fun ChatTab(
     onClearChat: () -> Unit = {},
     onDeleteMessage: (String) -> Unit = {},
     onEditMessage: (String, String) -> Unit = { _, _ -> },
+    forceRtl: Boolean = false,
     // [FORK-END: fork-chat-actions]
 ) {
     val view = LocalView.current
@@ -6981,6 +7005,10 @@ private fun ChatTab(
             }
         }
         // [FORK-END: fork-chat-actions]
+        // [FORK-START: fork-force-rtl]
+        val chatLayoutDirection = if (forceRtl) androidx.compose.ui.unit.LayoutDirection.Rtl else androidx.compose.ui.platform.LocalLayoutDirection.current
+        CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides chatLayoutDirection) {
+        // [FORK-END: fork-force-rtl]
         Box(Modifier.weight(1f)) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
@@ -7055,6 +7083,9 @@ private fun ChatTab(
                 }
             }
         }
+        // [FORK-START: fork-force-rtl]
+        }
+        // [FORK-END: fork-force-rtl]
         if (readOnly) {
             Surface(
                 color = MaterialTheme.colorScheme.background,

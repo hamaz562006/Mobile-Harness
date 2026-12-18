@@ -5277,6 +5277,57 @@ fun clearAgentProviderKind(kind: ProviderKind) {
         }
     }
 
+    // [FORK-START: fork-delete-chat]
+    fun deleteChat(chatId: String) {
+        val current = _state.value
+        val project = current.activeProject ?: return
+        if (current.isRunning) return
+        val remaining = current.projectChats.filterNot { it.id == chatId }
+        runCatching {
+            val root = projectWorkspaceRoot(project)
+            val attachDir = File(root, "attachments/$chatId")
+            if (attachDir.exists()) attachDir.deleteRecursively()
+        }
+        runCatching { preferences.saveMessages(project.id, chatId, emptyList()) }
+        if (remaining.isEmpty()) {
+            val fresh = ProjectChat(title = str(R.string.vm_new_chat))
+            val updated = listOf(fresh)
+            preferences.saveProjectChats(project.id, updated)
+            _state.update {
+                it.copy(
+                    projectChats = updated,
+                    activeChatId = fresh.id,
+                    messages = listOf(ChatMessage(fromUser = false, text = defaultGreeting())),
+                    liveProcess = emptyList(),
+                    liveThinking = false,
+                    pendingApproval = null,
+                    pendingAttachments = emptyList(),
+                )
+            }
+        } else {
+            preferences.saveProjectChats(project.id, remaining)
+            val wasActive = current.activeChatId == chatId
+            val nextChat = if (wasActive) remaining.first() else current.projectChats.firstOrNull { it.id == current.activeChatId } ?: remaining.first()
+            val nextMessages = if (wasActive) {
+                preferences.loadMessages(project.id, nextChat.id).ifEmpty { listOf(ChatMessage(fromUser = false, text = defaultGreeting())) }
+            } else {
+                current.messages
+            }
+            _state.update {
+                it.copy(
+                    projectChats = remaining,
+                    activeChatId = nextChat.id,
+                    messages = nextMessages,
+                    liveProcess = if (wasActive) emptyList() else it.liveProcess,
+                    liveThinking = if (wasActive) false else it.liveThinking,
+                    pendingApproval = if (wasActive) null else it.pendingApproval,
+                    pendingAttachments = if (wasActive) emptyList() else it.pendingAttachments,
+                )
+            }
+        }
+    }
+    // [FORK-END: fork-delete-chat]
+
     fun switchChat(chatId: String) {
         val current = _state.value
         val project = current.activeProject ?: return
@@ -5981,9 +6032,13 @@ fun clearAgentProviderKind(kind: ProviderKind) {
             "css", "scss", "sass", "less", "c", "cc", "cpp", "h", "hpp", "sh", "bash", "zsh",
             "gradle", "properties", "toml", "ini", "conf", "sql",
         )
+        // [FORK-START: fork-zip-attach]
         val supported = mimeType.startsWith("image/") ||
             mimeType.startsWith("text/") || mimeType == "application/json" || mimeType == "application/xml" ||
-            mimeType.endsWith("+json") || mimeType.endsWith("+xml") || extension in supportedTextExtensions
+            mimeType == "application/zip" || mimeType == "application/x-zip-compressed" ||
+            mimeType.endsWith("+json") || mimeType.endsWith("+xml") ||
+            extension == "zip" || extension in supportedTextExtensions
+        // [FORK-END: fork-zip-attach]
         require(supported) { str(R.string.vm_attachment_unsupported_type) }
         require(declaredSize <= MAX_ATTACHMENT_BYTES || declaredSize < 0) { str(R.string.vm_attachment_too_large, displayName) }
         val safeName = sanitizeAttachmentName(displayName)

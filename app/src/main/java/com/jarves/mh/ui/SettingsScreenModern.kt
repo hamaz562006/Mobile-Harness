@@ -301,13 +301,13 @@ fun SettingsScreen(
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text(
-                                if (state.languageCode.startsWith("fa")) "حالت راست‌چین (RTL)" else "RTL layout mode",
+                                if (state.languageCode.startsWith("fa")) "چت راست‌چین (RTL)" else "Chat RTL mode",
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 14.sp,
                             )
                             Text(
-                                if (state.languageCode.startsWith("fa")) "راست‌چین کردن چیدمان و متون فارسی و ترکیبی"
-                                else "Right-align layout and mixed Persian/English text",
+                                if (state.languageCode.startsWith("fa")) "فقط پیام‌ها و کادر تایپ چت راست‌چین می‌شوند"
+                                else "Right-align only chat messages and composer",
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
