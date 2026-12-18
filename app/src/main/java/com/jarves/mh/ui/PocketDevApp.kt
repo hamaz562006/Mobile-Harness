@@ -5486,6 +5486,9 @@ private fun AndroidDashboardScreen(
                     onSelectApk = onSelectApk,
                     onSaveReleaseSigning = onSaveReleaseSigning,
                     onClearReleaseSigning = onClearReleaseSigning,
+                    // [FORK-START: fork-release-generate]
+                    onGenerateReleaseSigning = onGenerateReleaseSigning,
+                    // [FORK-END: fork-release-generate]
                 )
                 AndroidDashboardSection.BUILD -> {
                     LazyColumn(
@@ -5826,6 +5829,9 @@ private fun ProfessionalAndroidOverview(
     onSelectApk: (String) -> Unit,
     onSaveReleaseSigning: (String, String, String, String) -> Unit = { _, _, _, _ -> },
     onClearReleaseSigning: () -> Unit = {},
+    // [FORK-START: fork-release-generate]
+    onGenerateReleaseSigning: (String, String, String, String) -> Unit = { _, _, _, _ -> },
+    // [FORK-END: fork-release-generate]
 ) {
     val apk = state.androidApkInfo
     val toolsInstalled = DevStack.ANDROID in state.installedDevStacks
@@ -5975,6 +5981,9 @@ private fun ProfessionalAndroidOverview(
                                 forceExpanded = state.showReleaseSigningPrompt,
                                 onSave = onSaveReleaseSigning,
                                 onClear = onClearReleaseSigning,
+                                // [FORK-START: fork-release-generate]
+                                onGenerate = onGenerateReleaseSigning,
+                                // [FORK-END: fork-release-generate]
                             )
                         }
                         // Debug vs Release
@@ -7990,12 +7999,23 @@ private fun ReleaseSigningSection(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                // [FORK-START: fork-release-password-toggle]
+                var storePasswordVisible by rememberSaveable { mutableStateOf(false) }
+                var keyPasswordVisible by rememberSaveable { mutableStateOf(false) }
                 OutlinedTextField(
                     value = storePassword,
                     onValueChange = { storePassword = it },
                     label = { Text(stringResource(R.string.an_release_store_password)) },
                     singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
+                    visualTransformation = if (storePasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { storePasswordVisible = !storePasswordVisible }) {
+                            Icon(
+                                if (storePasswordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = stringResource(R.string.provider_toggle_token_visibility),
+                            )
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
@@ -8003,9 +8023,18 @@ private fun ReleaseSigningSection(
                     onValueChange = { keyPassword = it },
                     label = { Text(stringResource(R.string.an_release_key_password)) },
                     singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
+                    visualTransformation = if (keyPasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { keyPasswordVisible = !keyPasswordVisible }) {
+                            Icon(
+                                if (keyPasswordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = stringResource(R.string.provider_toggle_token_visibility),
+                            )
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth(),
                 )
+                // [FORK-END: fork-release-password-toggle]
                 // [FORK-START: fork-release-secure]
                 val effectiveKeyPass = keyPassword.ifBlank { storePassword }
                 val canCreate = createMode && keyAlias.isNotBlank() && storePassword.length >= 6 && effectiveKeyPass.length >= 6

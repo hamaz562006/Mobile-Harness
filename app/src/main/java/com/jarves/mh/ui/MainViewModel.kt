@@ -2628,6 +2628,15 @@ fun openAndroidIssue(issue: AndroidBuildIssue) {
             _state.update { it.copy(toastMessage = str(R.string.vm_linux_not_ready)) }
             return
         }
+        _state.update {
+            it.copy(
+                toastMessage = if (_state.value.languageCode.startsWith("fa")) {
+                    "در حال ساخت کلید ریلیز..."
+                } else {
+                    "Generating release keystore..."
+                },
+            )
+        }
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 val app = getApplication<Application>()
