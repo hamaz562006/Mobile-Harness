@@ -139,6 +139,9 @@ fun SettingsScreen(
     onDiscoverModels: suspend (ProviderProfile, String) -> ModelDiscoveryResult,
     onValidateProvider: suspend (ProviderProfile, String, List<DiscoveredModel>) -> ConnectionValidation,
     onSetThemeMode: (AppThemeMode) -> Unit,
+    // [FORK-START: fork-force-rtl]
+    onSetForceRtl: (Boolean) -> Unit = {},
+    // [FORK-END: fork-force-rtl]
     onSetAccentColor: (AccentColor) -> Unit = {},
     onSetLanguage: (String) -> Unit = {},
     onPing: () -> Unit,
@@ -290,6 +293,29 @@ fun SettingsScreen(
                         ModernThemeChoice(stringResource(R.string.theme_light), Icons.Default.LightMode, state.themeMode == AppThemeMode.LIGHT, { onSetThemeMode(AppThemeMode.LIGHT) }, Modifier.weight(1f))
                         ModernThemeChoice(stringResource(R.string.theme_system), Icons.Default.PhoneAndroid, state.themeMode == AppThemeMode.SYSTEM, { onSetThemeMode(AppThemeMode.SYSTEM) }, Modifier.weight(1f))
                     }
+                    // [FORK-START: fork-force-rtl]
+                    Spacer(Modifier.height(14.dp))
+                    Row(
+                        Modifier.fillMaxWidth().clickable { onSetForceRtl(!state.forceRtl) },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                if (state.languageCode.startsWith("fa")) "حالت راست‌چین (RTL)" else "RTL layout mode",
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp,
+                            )
+                            Text(
+                                if (state.languageCode.startsWith("fa")) "راست‌چین کردن چیدمان و متون فارسی و ترکیبی"
+                                else "Right-align layout and mixed Persian/English text",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Switch(checked = state.forceRtl, onCheckedChange = onSetForceRtl)
+                    }
+                    // [FORK-END: fork-force-rtl]
                     Spacer(Modifier.height(14.dp))
                     Text(
                         stringResource(R.string.settings_accent_title),

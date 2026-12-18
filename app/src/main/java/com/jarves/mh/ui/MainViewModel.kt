@@ -309,6 +309,9 @@ data class AppUiState(
     /** When true, expand the release-signing card (user tapped Release without keys). */
     val showReleaseSigningPrompt: Boolean = false,
     val themeMode: com.jarves.mh.ui.theme.AppThemeMode = com.jarves.mh.ui.theme.AppThemeMode.DARK,
+    // [FORK-START: fork-force-rtl]
+    val forceRtl: Boolean = false,
+    // [FORK-END: fork-force-rtl]
     val accentColor: com.jarves.mh.ui.theme.AccentColor = com.jarves.mh.ui.theme.AccentColor.DEFAULT,
     val fallbackPolicy: com.jarves.mh.model.FallbackPolicy = com.jarves.mh.model.FallbackPolicy(),
     val languageCode: String = "system",
@@ -574,6 +577,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             ),
             antigravityModel = preferences.antigravityModel,
             antigravityEffort = preferences.antigravityEffort,
+            // [FORK-START: fork-force-rtl]
+            forceRtl = preferences.forceRtl,
+            // [FORK-END: fork-force-rtl]
             themeMode = runCatching { com.jarves.mh.ui.theme.AppThemeMode.valueOf(preferences.themeMode.uppercase()) }
                 .getOrDefault(com.jarves.mh.ui.theme.AppThemeMode.DARK),
             accentColor = com.jarves.mh.ui.theme.AccentColor.fromId(preferences.accentColor),
@@ -2507,6 +2513,13 @@ fun openAndroidIssue(issue: AndroidBuildIssue) {
         }
         setThemeMode(next)
     }
+
+    // [FORK-START: fork-force-rtl]
+    fun setForceRtl(enabled: Boolean) {
+        preferences.forceRtl = enabled
+        _state.update { it.copy(forceRtl = enabled) }
+    }
+    // [FORK-END: fork-force-rtl]
 
     fun setThemeMode(mode: com.jarves.mh.ui.theme.AppThemeMode) {
         preferences.themeMode = mode.name.lowercase()

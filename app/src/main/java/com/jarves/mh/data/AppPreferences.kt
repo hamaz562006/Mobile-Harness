@@ -146,6 +146,12 @@ class AppPreferences(private val context: Context) {
         get() = preferences.getString("theme_mode", "dark") ?: "dark"
         set(value) { preferences.edit().putString("theme_mode", value).apply() }
 
+    // [FORK-START: fork-force-rtl]
+    var forceRtl: Boolean
+        get() = preferences.getBoolean("force_rtl", false)
+        set(value) { preferences.edit().putBoolean("force_rtl", value).apply() }
+    // [FORK-END: fork-force-rtl]
+
     // [FORK-START: accent-and-fallback]
     /** Accent palette id — see AccentColor.id (default / claude / deepseek / antigravity). */
     var accentColor: String

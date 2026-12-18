@@ -2682,6 +2682,9 @@ private fun RootScreenHost(
                     onDiscoverModels = viewModel::discoverModels,
                     onValidateProvider = viewModel::validateProvider,
                     onSetThemeMode = viewModel::setThemeMode,
+                    // [FORK-START: fork-force-rtl]
+                    onSetForceRtl = viewModel::setForceRtl,
+                    // [FORK-END: fork-force-rtl]
                     onSetAccentColor = viewModel::setAccentColor,
                     onSetLanguage = viewModel::setLanguage,
                     onPing = viewModel::pingApi,
@@ -5164,7 +5167,7 @@ private fun WorkspaceScreen(
                     agentKind = state.agentKind,
                     pendingAttachments = state.pendingAttachments,
                     onAttach = {
-                        attachmentLauncher.launch(arrayOf("image/*", "text/*", "application/json", "application/xml"))
+                        attachmentLauncher.launch(arrayOf("image/*", "text/*", "application/json", "application/xml", "application/zip", "application/x-zip-compressed"))
                     },
                     onTakePhoto = {
                         runCatching {
@@ -7795,48 +7798,50 @@ private fun MessageBubble(
                         ) {
                             Icon(Icons.Default.ContentCopy, if (isFa) "کپی" else "Copy", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        val actionAlpha = if (canModify) 1f else 0.38f
-                        val blockedHint = {
-                            Toast.makeText(
-                                context,
-                                if (isFa) "ابتدا پاسخ در حال اجرا را متوقف کنید" else "Stop the running reply first",
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                        }
-                        IconButton(
-                            onClick = { if (canModify) { draftEdit = message.text; editing = true } else blockedHint() },
-                            modifier = Modifier.size(30.dp),
-                        ) {
-                            Icon(
-                                Icons.Default.Edit,
-                                if (isFa) "ویرایش" else "Edit",
-                                Modifier.size(15.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = actionAlpha),
-                            )
-                        }
-                        if (onResend != null) {
+                        if (message.fromUser) {
+                            val actionAlpha = if (canModify) 1f else 0.38f
+                            val blockedHint = {
+                                Toast.makeText(
+                                    context,
+                                    if (isFa) "ابتدا پاسخ در حال اجرا را متوقف کنید" else "Stop the running reply first",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
                             IconButton(
-                                onClick = { if (canModify) onResend() else blockedHint() },
+                                onClick = { if (canModify) { draftEdit = message.text; editing = true } else blockedHint() },
                                 modifier = Modifier.size(30.dp),
                             ) {
                                 Icon(
-                                    Icons.Default.Refresh,
-                                    if (isFa) "ارسال مجدد" else "Resend",
+                                    Icons.Default.Edit,
+                                    if (isFa) "ویرایش" else "Edit",
                                     Modifier.size(15.dp),
-                                    tint = MaterialTheme.colorScheme.primary.copy(alpha = actionAlpha),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = actionAlpha),
                                 )
                             }
-                        }
-                        IconButton(
-                            onClick = { if (canModify) onDelete() else blockedHint() },
-                            modifier = Modifier.size(30.dp),
-                        ) {
-                            Icon(
-                                Icons.Default.Delete,
-                                if (isFa) "حذف" else "Delete",
-                                Modifier.size(15.dp),
-                                tint = MaterialTheme.colorScheme.error.copy(alpha = actionAlpha),
-                            )
+                            if (onResend != null) {
+                                IconButton(
+                                    onClick = { if (canModify) onResend() else blockedHint() },
+                                    modifier = Modifier.size(30.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.Refresh,
+                                        if (isFa) "ارسال مجدد" else "Resend",
+                                        Modifier.size(15.dp),
+                                        tint = MaterialTheme.colorScheme.primary.copy(alpha = actionAlpha),
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = { if (canModify) onDelete() else blockedHint() },
+                                modifier = Modifier.size(30.dp),
+                            ) {
+                                Icon(
+                                    Icons.Default.Delete,
+                                    if (isFa) "حذف" else "Delete",
+                                    Modifier.size(15.dp),
+                                    tint = MaterialTheme.colorScheme.error.copy(alpha = actionAlpha),
+                                )
+                            }
                         }
                     }
                 }
