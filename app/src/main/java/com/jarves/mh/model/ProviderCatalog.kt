@@ -35,6 +35,7 @@ object ProviderCatalog {
                 if (kind != ProviderKind.FREE_MODELS &&
                     kind != ProviderKind.NINE_ROUTER &&
                     kind != ProviderKind.OPENCODE_ZEN &&
+                    kind != ProviderKind.OPENCODE_GO &&
                     kind != ProviderKind.CLAUDE
                 ) {
                     add(kind)

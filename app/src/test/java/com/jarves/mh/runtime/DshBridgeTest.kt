@@ -452,7 +452,11 @@ class AgentProviderPresetTest {
         assertTrue(ProviderKind.DEEPSEEK in DEEPSEEK_HARNESS_PROVIDERS)
         assertTrue(ProviderKind.NVIDIA_NIM in DEEPSEEK_HARNESS_PROVIDERS)
         assertTrue(ProviderKind.OPENCODE_GO in DEEPSEEK_HARNESS_PROVIDERS)
-        assertEquals(7, DEEPSEEK_HARNESS_PROVIDERS.size)
+        // [FORK-START: fork-providers-test]
+        assertTrue(ProviderKind.FREE_MODELS in DEEPSEEK_HARNESS_PROVIDERS)
+        assertTrue(ProviderKind.NINE_ROUTER in DEEPSEEK_HARNESS_PROVIDERS)
+        assertEquals(9, DEEPSEEK_HARNESS_PROVIDERS.size)
+        // [FORK-END: fork-providers-test]
     }
 
     @Test

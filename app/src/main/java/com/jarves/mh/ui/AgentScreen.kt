@@ -137,23 +137,52 @@ private fun localizeAgentInstallMessage(message: String): String {
     }
 }
 
-/** Formats Antigravity model identifiers into clean, human-friendly names. */
-internal fun formatAntigravityModelName(id: String): String = when (id) {
-    "gemini-3.8-flash-high" -> "Gemini 3.8 Flash (High)"
-    "gemini-3.8-flash-medium" -> "Gemini 3.8 Flash"
-    "gemini-3.8-flash-low" -> "Gemini 3.8 Flash (Low)"
-    "gemini-3.6-flash-high" -> "Gemini 3.6 Flash (High)"
-    "gemini-3.6-flash-medium" -> "Gemini 3.6 Flash"
-    "gemini-3.6-flash-low" -> "Gemini 3.6 Flash (Low)"
-    "gemini-3.1-pro-high" -> "Gemini 3.1 Pro (High)"
-    "gemini-3.1-pro-low" -> "Gemini 3.1 Pro (Low)"
-    "claude-sonnet-4-6" -> "Claude 3.7 Sonnet"
-    "claude-opus-4-6-thinking" -> "Claude 3.7 Opus (Thinking)"
-    "gpt-oss-120b-medium" -> "GPT-OSS 120B"
-    else -> id.split("-").joinToString(" ") { word ->
-        word.replaceFirstChar { if (it.isLowerCase()) it.titlecase(java.util.Locale.ROOT) else it.toString() }
+/**
+ * Formats Antigravity model identifiers into clean, human-friendly names without a fixed table so
+ * families agy starts listing (for example gemini-4-argon or claude-sonnet-5-5) read correctly.
+ * "gemini-3.8-flash-high" → "Gemini 3.8 Flash (High)", "claude-opus-4-6-thinking" →
+ * "Claude Opus 4.6 (Thinking)". The medium effort is the default and is not labelled.
+ */
+// [FORK-START: upstream-v1.0.11-agy-model-name]
+internal fun formatAntigravityModelName(id: String): String {
+    val tokens = id.trim().split('-').filter(String::isNotEmpty).toMutableList()
+    if (tokens.isEmpty()) return id
+    val qualifiers = mutableListOf<String>()
+    while (tokens.size > 1) {
+        when (tokens.last().lowercase(java.util.Locale.ROOT)) {
+            "high" -> qualifiers.add(0, "High")
+            "low" -> qualifiers.add(0, "Low")
+            "minimal" -> qualifiers.add(0, "Minimal")
+            "thinking" -> qualifiers.add(0, "Thinking")
+            "medium" -> Unit
+            else -> break
+        }
+        tokens.removeAt(tokens.lastIndex)
     }
+    val words = mutableListOf<String>()
+    for (token in tokens) {
+        val previous = words.lastOrNull()
+        // Claude-style versions are split into separate numbers: "4-6" means 4.6.
+        if (token.all(Char::isDigit) && token.length <= 2 && previous != null &&
+            previous.all { it.isDigit() } && !previous.contains('.')
+        ) {
+            words[words.lastIndex] = "$previous.$token"
+            continue
+        }
+        words += when (token.lowercase(java.util.Locale.ROOT)) {
+            "gpt" -> "GPT"
+            "oss" -> "OSS"
+            else -> if (token.any(Char::isDigit) && token.any(Char::isLetter)) {
+                token.uppercase(java.util.Locale.ROOT)
+            } else {
+                token.replaceFirstChar { if (it.isLowerCase()) it.titlecase(java.util.Locale.ROOT) else it.toString() }
+            }
+        }
+    }
+    val name = words.joinToString(" ")
+    return if (qualifiers.isEmpty()) name else "$name (${qualifiers.joinToString(", ")})"
 }
+// [FORK-END: upstream-v1.0.11-agy-model-name]
 
 /** Returns tier classification badges for Antigravity models. */
 @Composable
