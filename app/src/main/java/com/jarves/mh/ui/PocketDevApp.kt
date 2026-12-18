@@ -5362,6 +5362,9 @@ private fun AndroidDashboardScreen(
     onFixBuildIssue: (AndroidBuildIssue) -> Unit,
     onSaveReleaseSigning: (keystorePath: String, storePassword: String, keyAlias: String, keyPassword: String) -> Unit = { _, _, _, _ -> },
     onClearReleaseSigning: () -> Unit = {},
+    // [FORK-START: fork-release-generate]
+    onGenerateReleaseSigning: (String, String, String, String) -> Unit = { _, _, _, _ -> },
+    // [FORK-END: fork-release-generate]
     onSetAndroidBuildMode: (String) -> Unit = {},
     onSelectApk: (String) -> Unit,
     onHealthFix: (AndroidHealthFix) -> Unit,
