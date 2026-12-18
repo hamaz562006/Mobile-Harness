@@ -497,4 +497,9 @@
     <string name="vm_update_zip_success">«%1$s» از ZIP به‌روز شد</string>
     <string name="vm_update_zip_failed_restored">به‌روزرسانی ناموفق بود؛ فایل‌های قبلی بازیابی شدند. %1$s</string>
     <string name="vm_update_zip_failed_keep_backup">به‌روزرسانی ناموفق و بازیابی ناقص بود. دادهٔ بازیابی نگه داشته شد. %1$s</string>
+
+    <!-- [FORK-START: upstream-v1.0.11-fallback-en] -->
+    <string name="provider_title_opencode_go">OpenCode Go</string>
+    <string name="provider_subtitle_opencode_go">Models through the OpenCode Go subscription</string>
+    <!-- [FORK-END: upstream-v1.0.11-fallback-en] -->
 </resources>

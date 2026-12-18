@@ -5,7 +5,7 @@
 PROGRESS.md merge=ours
 FORK_SYNC.md merge=ours
 mobile-harness-update.json merge=ours
-app/fork.gradle.kts merge=ours
+fork.properties merge=ours
 app/src/main/res/xml/locales_config.xml merge=ours
 app/src/main/res/values-fa/** merge=ours
 app/src/main/res/font/** merge=ours

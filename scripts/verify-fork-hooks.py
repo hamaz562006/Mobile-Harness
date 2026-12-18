@@ -6,7 +6,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 errors = []
 
 REQUIRED_FILES = [
-    "app/fork.gradle.kts",
+    "fork.properties",
     "app/src/main/java/com/jarves/mh/MhApp.kt",
     "app/src/main/java/com/jarves/mh/model/ProviderCatalog.kt",
     "app/src/main/java/com/jarves/mh/model/FallbackPolicy.kt",
@@ -30,8 +30,8 @@ for loc in ["values-ar", "values-es", "values-hi", "values-ru", "values-zh"]:
 
 # Check key fork markers / values
 CHECKS = [
-    ("app/build.gradle.kts", 'apply(from = "fork.gradle.kts")'),
-    ("app/fork.gradle.kts", 'applicationId = "com.hamaz.mobileharness"'),
+    ("app/build.gradle.kts", 'fork.properties'),
+    ("fork.properties", "fork.applicationId=com.hamaz.mobileharness"),
     ("app/src/main/cpp/CMakeLists.txt", '/data/data/com.hamaz.mobileharness/cache/'),
     ("app/src/main/AndroidManifest.xml", 'android:name=".MhApp"'),
     ("app/src/main/java/com/jarves/mh/model/Models.kt", "FREE_MODELS"),

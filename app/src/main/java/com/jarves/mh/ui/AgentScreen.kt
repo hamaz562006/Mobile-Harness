@@ -2339,6 +2339,9 @@ private fun defaultModelsForProvider(kind: ProviderKind, context: android.conten
     ProviderKind.OPENCODE_ZEN -> listOf(
         DiscoveredModel(ProviderKind.OPENCODE_ZEN.defaultModel, context.getString(R.string.md_model_opencode_default)),
     )
+    ProviderKind.OPENCODE_GO -> listOf(
+        DiscoveredModel(ProviderKind.OPENCODE_GO.defaultModel, "OpenCode Go"),
+    )
     ProviderKind.NVIDIA_NIM -> listOf(
         DiscoveredModel(ProviderKind.NVIDIA_NIM.defaultModel, "Qwen 2.5 Coder 32B"),
     )

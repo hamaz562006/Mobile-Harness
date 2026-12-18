@@ -112,4 +112,11 @@
     <string name="st_update_channel_overridden">بازنویسی‌شده · فقط دیباگ</string>
     <string name="st_use_and_check">استفاده و بررسی</string>
     <string name="st_use_custom_model_id">استفاده از شناسه مدل سفارشی:</string>
+
+    <!-- [FORK-START: upstream-v1.0.11-fallback-en] -->
+    <string name="provider_custom_headers">Custom HTTP headers</string>
+    <string name="provider_custom_headers_help">Optional. Enter one Name: Value pair per line.</string>
+    <string name="provider_custom_headers_invalid">Enter one Name: Value pair per line and use each name once.</string>
+    <string name="st_effort_extra_high">Extra high</string>
+    <!-- [FORK-END: upstream-v1.0.11-fallback-en] -->
 </resources>

@@ -5,7 +5,7 @@
 ## ۱. لایه‌های تفکیک تغییرات فورک
 
 1. **فایل‌های اختصاصی فورک (محافظت‌شده با `.gitattributes`):**
-   - `app/fork.gradle.kts` — تنظیمات بیلد فورک (`applicationId = com.hamaz.mobileharness`، `targetSdk = 36`، `versionCode/versionName`، `stableDebug`، بدون embed کردن فایل‌های `.tar.zst`).
+   - `fork.properties` — تنظیمات بیلد فورک (`applicationId = com.hamaz.mobileharness`، `targetSdk = 36`، `versionCode/versionName`، `stableDebug`، بدون embed کردن فایل‌های `.tar.zst`).
    - `app/src/main/java/com/jarves/mh/router/**` — یکپارچه‌سازی 9Router.
    - `app/src/main/java/com/jarves/mh/model/ProviderCatalog.kt` و `FallbackPolicy.kt` — کاتالوگ پروایدرها و Free models.
    - `app/src/main/java/com/jarves/mh/runtime/FallbackChain.kt`، `FallbackUpstream.kt`، `SharedChangeControl.kt` و `LocalFormatGateway.kt`.

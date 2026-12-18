@@ -21,6 +21,23 @@ val playBuild = providers.gradleProperty("playBuild").orNull?.toBoolean() == tru
     providers.gradleProperty("playFeasibility").orNull?.toBoolean() == true
 val privacyPolicyUrl = providers.gradleProperty("privacyPolicyUrl").orNull
     ?: "https://github.com/techjarves/Mobile-Harness/blob/main/PRIVACY.md"
+// [FORK-START: fork-properties]
+val forkProperties = Properties().apply {
+    val file = rootProject.file("fork.properties")
+    if (file.isFile) file.inputStream().use(::load)
+}
+val debugStorePath = providers.environmentVariable("MH_DEBUG_STORE_FILE").orNull
+val debugStorePassword = providers.environmentVariable("MH_DEBUG_STORE_PASSWORD").orNull
+val debugKeyAlias = providers.environmentVariable("MH_DEBUG_KEY_ALIAS").orNull
+val debugKeyPassword = providers.environmentVariable("MH_DEBUG_KEY_PASSWORD").orNull
+val hasDebugSigning = listOf(
+    debugStorePath,
+    debugStorePassword,
+    debugKeyAlias,
+    debugKeyPassword,
+).all { !it.isNullOrBlank() }
+// [FORK-END: fork-properties]
+
 val uploadStorePath = providers.environmentVariable("MH_UPLOAD_STORE_FILE").orNull
 val uploadStorePassword = providers.environmentVariable("MH_UPLOAD_STORE_PASSWORD").orNull
 val uploadKeyAlias = providers.environmentVariable("MH_UPLOAD_KEY_ALIAS").orNull
@@ -38,6 +55,13 @@ val appUpdateManifestUrl = ""
 // [FORK-END: update-url]
 val runtimeBundleDir = rootProject.layout.projectDirectory.dir("dist/runtime-bundles")
 val generatedRuntimeAssets = layout.buildDirectory.dir("generated/runtime-assets")
+
+// [FORK-START: online-no-embed]
+val prepareBundledAgentAssets = tasks.register<Sync>("prepareBundledAgentAssets") {
+    // Online APK ships with NO embedded runtime/agent bundles.
+    into(generatedRuntimeAssets.map { it.dir("shared/runtime") })
+}
+// [FORK-END: online-no-embed]
 
 val prepareOfflineRuntimeAssets = tasks.register<Sync>("prepareOfflineRuntimeAssets") {
     from(
@@ -63,6 +87,16 @@ android {
     ndkVersion = providers.gradleProperty("mhNdkVersion").orNull ?: "28.2.13676358"
 
     signingConfigs {
+        // [FORK-START: stable-debug-signing]
+        if (hasDebugSigning) {
+            create("stableDebug") {
+                storeFile = rootProject.file(checkNotNull(debugStorePath))
+                storePassword = checkNotNull(debugStorePassword)
+                keyAlias = checkNotNull(debugKeyAlias)
+                keyPassword = checkNotNull(debugKeyPassword)
+            }
+        }
+        // [FORK-END: stable-debug-signing]
         if (hasUploadSigning) {
             create("upload") {
                 storeFile = rootProject.file(checkNotNull(uploadStorePath))
@@ -79,15 +113,21 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.jarves.mh"
+        // [FORK-START: app-id]
+        applicationId = forkProperties.getProperty("fork.applicationId", "com.hamaz.mobileharness")
+        // [FORK-END: app-id]
         minSdk = 28
         // The direct APK retains the proven target-28 PRoot execution path. The
         // Play build targets current Android while its runtime path is validated.
-        targetSdk = if (playBuild) 36 else 28
+        // [FORK-START: target-sdk]
+        targetSdk = forkProperties.getProperty("fork.targetSdk")?.toIntOrNull() ?: 36
+        // [FORK-END: target-sdk]
         // Keep literal defaults so F-Droid's static manifest parser can detect
         // the tagged release. Gradle properties may still override Play builds.
-        versionCode = 12
-        versionName = "1.0.11"
+        // [FORK-START: version]
+        versionCode = forkProperties.getProperty("fork.versionCode")?.toIntOrNull() ?: 69
+        versionName = forkProperties.getProperty("fork.versionName", "1.0.68")
+        // [FORK-END: version]
         providers.gradleProperty("appVersionCode").orNull?.toIntOrNull()?.let { versionCode = it }
         providers.gradleProperty("appVersionName").orNull?.let { versionName = it }
 
@@ -125,9 +165,17 @@ android {
     }
 
     sourceSets.getByName("offline").assets.srcDir(generatedRuntimeAssets.map { it.dir("offline") })
+    // [FORK-START: online-no-embed]
+    sourceSets.getByName("main").assets.srcDir(generatedRuntimeAssets.map { it.dir("shared") })
+    // [FORK-END: online-no-embed]
 
     buildTypes {
         debug {
+            // [FORK-START: stable-debug-signing]
+            if (hasDebugSigning) {
+                signingConfig = signingConfigs.getByName("stableDebug")
+            }
+            // [FORK-END: stable-debug-signing]
             buildConfigField(
                 "String",
                 "TEST_OPENROUTER_API_KEY",
@@ -168,6 +216,14 @@ android {
 
 tasks.matching { it.name.startsWith("mergeOffline") && it.name.endsWith("Assets") }
     .configureEach { dependsOn(prepareOfflineRuntimeAssets) }
+
+// [FORK-START: online-no-embed]
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }
+    .configureEach { dependsOn(prepareBundledAgentAssets) }
+
+tasks.matching { it.name.contains("lint", ignoreCase = true) }
+    .configureEach { dependsOn(prepareBundledAgentAssets) }
+// [FORK-END: online-no-embed]
 
 tasks.matching { it.name.contains("Offline") && it.name.contains("lint", ignoreCase = true) }
     .configureEach { dependsOn(prepareOfflineRuntimeAssets) }
@@ -260,7 +316,3 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
-
-// [FORK-START: gradle-overlay]
-apply(from = "fork.gradle.kts")
-// [FORK-END: gradle-overlay]

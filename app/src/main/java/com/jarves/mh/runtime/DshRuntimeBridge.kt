@@ -147,10 +147,10 @@ class DshRuntimeBridge(
             }
             // [FORK-END: fallback-gateway]
             val route = withOpenCodeGoSession(
-                if (openRouterGateway != null && baseRoute.custom != null) {
-                    baseRoute.copy(custom = baseRoute.custom.copy(baseUrl = openRouterGateway!!.url))
+                if (openRouterGateway != null && effectiveBaseRoute.custom != null) {
+                    effectiveBaseRoute.copy(custom = effectiveBaseRoute.custom.copy(baseUrl = openRouterGateway!!.url))
                 } else {
-                    baseRoute
+                    effectiveBaseRoute
                 },
                 provider,
                 // dsh starts a fresh process per turn; the project is this app's conversation.
