@@ -1,14 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="whats_new_title">چیزهای جدید</string>
+    <string name="whats_new_title">تغییرات نسخه جدید</string>
     <string name="whats_new_version">نسخه %1$s</string>
     <string name="whats_new_open_backup">پشتیبان‌گیری و بازیابی</string>
     <string name="whats_new_got_it">متوجه شدم</string>
     <string-array name="whats_new_items">
-        <item>به‌روزرسانی از ZIP: از منوی سه‌نقطه فایل‌های همان پروژه را عوض کنید؛ نام، چت و شناسه حفظ می‌شود.</item>
-        <item>اتصال GitHub: ورود، محدوده workflow، توکن، Import و Commit و push (حتی برای کلون عمومی).</item>
-        <item>با تغییر نام پروژه، مسیر /workspace هم با نام جدید هم‌خوان می‌شود.</item>
-        <item>فونت وزیرمتن فارسی، بومی‌سازی و اصلاحات 9Router در نسخه‌های اخیر.</item>
-        <item>رفع کرش بعد از ایمپورت ZIP هنگام باز کردن پروژه.</item>
+        <item>همگام‌سازی کامل با نسخه اصلی v1.0.11 (بخش‌های Skills، سرورهای MCP، فضای کاری REA، نمایش تغییرات Git و CrashGuard) با حفظ همه امکانات یک کد هارنس.</item>
+        <item>امضای ریلیز: ساخت کلید جدید روی گوشی یا ایمپورت فایل .keystore موجود با ذخیره‌سازی امن در مسیر بدون بک‌آپ.</item>
+        <item>تبدیل کامل حالت Debug و Release در تب‌های Build و Health (نمایش app-release.apk، بررسی Release APK و اجرای بیلد ریلیز در proot).</item>
+        <item>آیکون چشم برای نمایش و مخفی کردن رمزهای keystore و key.</item>
+        <item>انتقال خودکار پروژه به بالای لیست پروژه‌ها پس از باز کردن یا بیلد گرفتن.</item>
+        <item>امکانات جدید چت: کپی، ویرایش، حذف، ارسال مجدد هر پیام و پاک کردن کل چت.</item>
+        <item>آیکون نوتیفیکیشن جدید 1code و شماره‌گذاری نسخه هم‌راستا با نسخه اصلی (1.0.11.16).</item>
     </string-array>
 </resources>

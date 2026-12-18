@@ -6,9 +6,12 @@
     <string name="whats_new_got_it">Got it</string>
     <!-- Update for every release; shown once after the app is updated. -->
     <string-array name="whats_new_items">
-        <item>Analyze files with REA directly on your phone from the Files tab. Setup downloads the tools once.</item>
-        <item>Antigravity installs or upgrades to CLI 1.5.20 and refreshes the models available to your Google account.</item>
-        <item>Claude Code supports custom HTTP headers and WebSearch. Reading log files no longer triggers false API-key errors.</item>
-        <item>This update also improves DeepSeek session recovery, runtime downloads, and APK signing.</item>
+        <item>Synced with upstream v1.0.11 (Skills, MCP Servers, REA Workspace, Git diff viewer, and CrashGuard) while keeping all 1code harness features.</item>
+        <item>Release signing: generate a new keystore directly on-device or import an existing .keystore file, stored securely in no-backup storage.</item>
+        <item>Full Debug / Release mode switch on the Build and Health tabs (shows app-release.apk, Release APK check, and builds with Gradle inside proot).</item>
+        <item>Show/hide eye toggle on keystore and key password fields.</item>
+        <item>Projects automatically move to the top of the list when opened or built.</item>
+        <item>New chat message actions: copy, edit, delete, resend, and clear entire chat.</item>
+        <item>New monochrome 1code notification icon and upstream-based versioning (1.0.11.16).</item>
     </string-array>
 </resources>

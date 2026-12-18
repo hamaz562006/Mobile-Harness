@@ -1846,6 +1846,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
         }
+        // [FORK-START: fork-project-sort]
+        touchProject(projectId)
+        // [FORK-END: fork-project-sort]
     }
 
     private fun loadAndroidBuildRecord(projectId: String): AndroidBuildRecord {
