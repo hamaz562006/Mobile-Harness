@@ -97,7 +97,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    @Suppress("DEPRECATION")
     // [FORK-START: installer-resume]
     @Suppress("DEPRECATION")
     override fun onResume() {
