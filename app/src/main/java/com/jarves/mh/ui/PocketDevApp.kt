@@ -308,6 +308,10 @@ fun PocketDevApp(viewModel: MainViewModel = viewModel()) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val projectsListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    // [FORK-START: upstream-v1.0.11-ui-wiring]
+    var showSkills by rememberSaveable { mutableStateOf(false) }
+    var showMcpServers by rememberSaveable { mutableStateOf(false) }
+    // [FORK-END: upstream-v1.0.11-ui-wiring]
     LaunchedEffect(state.toastMessage) {
         state.toastMessage?.let { message ->
             Toast.makeText(context, message, Toast.LENGTH_LONG).show()
@@ -315,6 +319,9 @@ fun PocketDevApp(viewModel: MainViewModel = viewModel()) {
         }
     }
     BackupRestartEffect()
+    // [FORK-START: upstream-v1.0.11-ui-wiring]
+    state.workspaceGitDiff?.let { WorkspaceGitDiffDialog(it, viewModel::closeWorkspaceGitDiff) }
+    // [FORK-END: upstream-v1.0.11-ui-wiring]
     when {
         state.startupStage == StartupStage.CHECKING -> StartupLoadingScreen(
             state = state,
@@ -403,6 +410,14 @@ fun PocketDevApp(viewModel: MainViewModel = viewModel()) {
                 onToggleTheme = viewModel::toggleTheme,
                 onContinue = viewModel::finishBackgroundSetup,
             )
+        // [FORK-START: upstream-v1.0.11-ui-wiring]
+        showMcpServers -> McpServersScreen(onBack = { showMcpServers = false })
+        showSkills -> SkillsScreen(
+            projectId = state.activeProject?.id,
+            onBack = { showSkills = false },
+            onSkillUninstalled = {},
+        )
+        // [FORK-END: upstream-v1.0.11-ui-wiring]
         state.readOnlyProject != null -> ReadOnlyProjectScreen(
             state = state,
             onBack = viewModel::closeReadOnlyProject,
@@ -424,6 +439,10 @@ fun PocketDevApp(viewModel: MainViewModel = viewModel()) {
             onDeleteWorkspaceEntry = viewModel::deleteWorkspaceEntry,
             onUploadToWorkspace = viewModel::uploadToWorkspace,
             onShareWorkspaceFile = viewModel::shareWorkspaceFile,
+            // [FORK-START: upstream-v1.0.11-ui-wiring]
+            onReviewGitDiff = viewModel::reviewWorkspaceGitDiff,
+            onReaTarget = viewModel::reaTarget,
+            // [FORK-END: upstream-v1.0.11-ui-wiring]
             onSaveWorkspaceFileCopy = viewModel::saveWorkspaceFileCopy,
             onOpenFile = viewModel::openFile,
             onCloseFile = viewModel::closeFile,
@@ -479,7 +498,15 @@ fun PocketDevApp(viewModel: MainViewModel = viewModel()) {
             onCleanAndroid = viewModel::cleanAndroidProject,
             onInstallAndroidTools = { viewModel.installDevStack(DevStack.ANDROID) },
         )
-        else -> RootScreenHost(state, viewModel, projectsListState)
+        // [FORK-START: upstream-v1.0.11-ui-wiring]
+        else -> RootScreenHost(
+            state = state,
+            viewModel = viewModel,
+            projectsListState = projectsListState,
+            onOpenSkills = { showSkills = true },
+            onOpenMcpServers = { showMcpServers = true },
+        )
+        // [FORK-END: upstream-v1.0.11-ui-wiring]
     }
 }
 
@@ -2502,6 +2529,10 @@ private fun RootScreenHost(
     state: AppUiState,
     viewModel: MainViewModel,
     projectsListState: LazyListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() },
+    // [FORK-START: upstream-v1.0.11-ui-wiring]
+    onOpenSkills: () -> Unit = {},
+    onOpenMcpServers: () -> Unit = {},
+    // [FORK-END: upstream-v1.0.11-ui-wiring]
 ) {
     val context = LocalContext.current
     var screen by rememberSaveable { mutableStateOf(RootScreen.PROJECTS) }
@@ -2668,6 +2699,10 @@ private fun RootScreenHost(
                     onRefreshDiagnostics = viewModel::refreshDeveloperDiagnostics,
                     onStopInactiveProcesses = viewModel::stopInactiveDeveloperProcesses,
                     onClearRuntimeCache = viewModel::clearDeveloperRuntimeCache,
+                    // [FORK-START: upstream-v1.0.11-ui-wiring]
+                    onOpenSkills = onOpenSkills,
+                    onOpenMcpServers = onOpenMcpServers,
+                    // [FORK-END: upstream-v1.0.11-ui-wiring]
                 )
             }
         }
@@ -4710,6 +4745,10 @@ private fun WorkspaceScreen(
     onDeleteWorkspaceEntry: (String) -> Unit,
     onUploadToWorkspace: (String, List<Uri>) -> Unit,
     onShareWorkspaceFile: (String) -> Unit,
+    // [FORK-START: upstream-v1.0.11-ui-wiring]
+    onReviewGitDiff: (String) -> Unit = {},
+    onReaTarget: (String) -> com.jarves.mh.network.ReaTarget? = { null },
+    // [FORK-END: upstream-v1.0.11-ui-wiring]
     onSaveWorkspaceFileCopy: (String, Uri) -> Unit,
     onOpenFile: (WorkspaceEntry) -> Unit,
     onCloseFile: () -> Unit,
@@ -5161,6 +5200,10 @@ private fun WorkspaceScreen(
                         uploadLauncher.launch(arrayOf("*/*"))
                     },
                     onShareFile = onShareWorkspaceFile,
+                    // [FORK-START: upstream-v1.0.11-ui-wiring]
+                    onReviewGitDiff = onReviewGitDiff,
+                    onReaTarget = onReaTarget,
+                    // [FORK-END: upstream-v1.0.11-ui-wiring]
                     onSaveFileCopy = { path ->
                         pendingCopyPath = path
                         saveCopyLauncher.launch(path.substringAfterLast('/'))
@@ -6365,7 +6408,16 @@ private fun FilesTab(
     onUploadInto: (parentPath: String) -> Unit = {},
     onShareFile: (path: String) -> Unit = {},
     onSaveFileCopy: (path: String) -> Unit = {},
+    // [FORK-START: upstream-v1.0.11-ui-wiring]
+    onReviewGitDiff: (path: String) -> Unit = {},
+    onReaTarget: (path: String) -> com.jarves.mh.network.ReaTarget? = { null },
+    // [FORK-END: upstream-v1.0.11-ui-wiring]
 ) {
+    // [FORK-START: upstream-v1.0.11-ui-wiring]
+    var showRea by remember { mutableStateOf(false) }
+    var reaTarget by remember { mutableStateOf<com.jarves.mh.network.ReaTarget?>(null) }
+    if (showRea) ReaWorkspace(reaTarget) { showRea = false }
+    // [FORK-END: upstream-v1.0.11-ui-wiring]
     var expandedDirectories by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var nameDialog by remember { mutableStateOf<FileNameDialog?>(null) }
     var deleteTarget by remember { mutableStateOf<WorkspaceEntry?>(null) }
@@ -6451,6 +6503,15 @@ private fun FilesTab(
                     }
                 }
             }
+            // [FORK-START: upstream-v1.0.11-ui-wiring]
+            if (!selectionMode) {
+                TextButton(onClick = { reaTarget = null; showRea = true }) {
+                    Icon(Icons.Default.Search, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.rea_analyze))
+                }
+            }
+            // [FORK-END: upstream-v1.0.11-ui-wiring]
             Spacer(Modifier.height(12.dp))
         }
         if (suggestedProjectRoot != null) {
@@ -6567,6 +6628,24 @@ private fun FilesTab(
                                     leadingIcon = { Icon(Icons.Default.Share, null) },
                                     onClick = { entryMenuOpen = false; onShareFile(entry.path) },
                                 )
+                                // [FORK-START: upstream-v1.0.11-ui-wiring]
+                                if (!entry.isDirectory) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.ws_git_view_diff)) },
+                                        leadingIcon = { Icon(Icons.Default.Code, null, Modifier.size(18.dp)) },
+                                        onClick = { entryMenuOpen = false; onReviewGitDiff(entry.path) },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.rea_analyze)) },
+                                        leadingIcon = { Icon(Icons.Default.Search, null, Modifier.size(18.dp)) },
+                                        onClick = {
+                                            entryMenuOpen = false
+                                            reaTarget = onReaTarget(entry.path)
+                                            showRea = true
+                                        },
+                                    )
+                                }
+                                // [FORK-END: upstream-v1.0.11-ui-wiring]
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.fm_save_copy)) },
                                     leadingIcon = { Icon(Icons.Default.Download, null) },

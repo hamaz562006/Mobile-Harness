@@ -65,3 +65,4 @@
 - هدف: بستر تمیز + قابلیت‌های فورک (فارسی، 9Router، Free models) روی آخرین پایهٔ upstream.
 - پروایدرهای بالادست 9Router (مثل OpenCode Free) فقط از داشبورد 9Router Connect می‌شوند؛ Add provider فقط لینک اپ↔9Router است.
 - جزئیات بیشتر Agent / MCP در فازهای بعدی.
+45. ✅ فعال‌سازی و اتصال کامل صفحات UI نسخه `v1.0.11` در اپ: دکمه‌های **مهارت‌ها (Skills)** و **سرورهای MCP** در بالای تنظیمات (`SettingsScreenModern.kt` → `McpServersScreen`/`SkillsScreen`)، دکمه **تحلیل با REA** و گزینه **مشاهده تفاوت‌های Git** در تب فایل‌ها (`PocketDevApp.kt` → `ReaWorkspace`/`WorkspaceGitDiffDialog` + `MainViewModel.kt`) و فعال بودن `CrashGuard`/`RecoveryScreen` در `MainActivity.kt`.

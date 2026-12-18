@@ -332,6 +332,10 @@ data class AppUiState(
     val projectChats: List<ProjectChat> = emptyList(),
     val activeChatId: String? = null,
     val workspaceFiles: List<WorkspaceEntry> = emptyList(),
+    // [FORK-START: upstream-v1.0.11-ui-wiring]
+    val workspaceGitStatus: Map<String, com.jarves.mh.runtime.WorkspaceGitStatus> = emptyMap(),
+    val workspaceGitDiff: com.jarves.mh.runtime.WorkspaceGitDiff? = null,
+    // [FORK-END: upstream-v1.0.11-ui-wiring]
     val androidProjectDetected: Boolean = false,
     val filesLoading: Boolean = false,
     val diagnostics: DeveloperDiagnostics = DeveloperDiagnostics(),
@@ -464,6 +468,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         resolveFallbackUpstream = { target -> resolveFallbackUpstream(target) },
     )
     private val installer = RuntimeInstaller(application)
+    // [FORK-START: upstream-v1.0.11-ui-wiring]
+    private val workspaceGit = com.jarves.mh.runtime.WorkspaceGit(installer, application.cacheDir)
+    // [FORK-END: upstream-v1.0.11-ui-wiring]
     val nineRouter = NineRouterManager(application)
     private val antigravityRuntime = AntigravityRuntimeBridge(
         application,
@@ -5594,6 +5601,41 @@ fun clearAgentProviderKind(kind: ProviderKind) {
             AppStrings.context(getApplication()).resources.getQuantityString(R.plurals.fm_uploaded, uploaded, uploaded)
         }
     }
+
+    // [FORK-START: upstream-v1.0.11-ui-wiring]
+    internal fun reaTarget(path: String): com.jarves.mh.network.ReaTarget? {
+        val project = _state.value.activeProject ?: return null
+        val file = safeWorkspaceFile(project, path) ?: return null
+        val app = getApplication<Application>()
+        val uri = FileProvider.getUriForFile(app, "${app.packageName}.files", file)
+        return com.jarves.mh.network.ReaTarget(uri, file.name)
+    }
+
+    fun reviewWorkspaceGitDiff(path: String) {
+        val project = _state.value.activeProject ?: return
+        val pending = com.jarves.mh.runtime.WorkspaceGitDiff(path)
+        _state.update { it.copy(workspaceGitDiff = pending) }
+        viewModelScope.launch {
+            val diff = withContext(Dispatchers.IO) {
+                runCatching {
+                    checkNotNull(safeWorkspaceFile(project, path))
+                    val folder = projectWorkspaceRoot(project)
+                    val guest = projectGuestRoot(project)
+                    val status = workspaceGit.status(folder, guest)[path]
+                    if (status == null) pending.copy(loading = false)
+                    else workspaceGit.diff(folder, guest, path, status)
+                }.getOrElse { pending.copy(loading = false, failed = true) }
+            }
+            if (_state.value.activeProject?.id == project.id && _state.value.workspaceGitDiff === pending) {
+                _state.update { it.copy(workspaceGitDiff = diff) }
+            }
+        }
+    }
+
+    fun closeWorkspaceGitDiff() {
+        _state.update { it.copy(workspaceGitDiff = null) }
+    }
+    // [FORK-END: upstream-v1.0.11-ui-wiring]
 
     fun shareWorkspaceFile(path: String) {
         val project = _state.value.activeProject ?: return

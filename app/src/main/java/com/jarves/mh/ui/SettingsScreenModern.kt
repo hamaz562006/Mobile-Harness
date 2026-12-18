@@ -42,6 +42,8 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LightMode
@@ -166,6 +168,10 @@ fun SettingsScreen(
     showBackupDot: Boolean = false,
     onBackupOpened: () -> Unit = {},
     openBackup: Boolean = false,
+    // [FORK-START: upstream-v1.0.11-ui-wiring]
+    onOpenSkills: () -> Unit = {},
+    onOpenMcpServers: () -> Unit = {},
+    // [FORK-END: upstream-v1.0.11-ui-wiring]
 ) {
     val context = LocalContext.current
     var expanded by rememberSaveable { mutableStateOf<SettingsSection?>(null) }
@@ -246,6 +252,26 @@ fun SettingsScreen(
             contentPadding = PaddingValues(start = 18.dp, top = 10.dp, end = 18.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            // [FORK-START: upstream-v1.0.11-ui-wiring]
+            item {
+                SettingsAccordion(
+                    title = stringResource(R.string.skills_title),
+                    subtitle = stringResource(R.string.skills_settings_summary),
+                    icon = Icons.Default.Extension,
+                    expanded = false,
+                    onClick = onOpenSkills,
+                ) {}
+            }
+            item {
+                SettingsAccordion(
+                    title = stringResource(R.string.mcp_title),
+                    subtitle = stringResource(R.string.mcp_settings_summary),
+                    icon = Icons.Default.Link,
+                    expanded = false,
+                    onClick = onOpenMcpServers,
+                ) {}
+            }
+            // [FORK-END: upstream-v1.0.11-ui-wiring]
 
             item {
                 SettingsAccordion(
