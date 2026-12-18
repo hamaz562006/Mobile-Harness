@@ -525,7 +525,7 @@ class ClaudeRuntimeBridge(
                                 explanation = "$toolName: $target",
                                 affectedPaths = paths,
                                 commandPreview = target,
-                                risk = RiskLevel.MEDIUM,
+                                risk = RiskLevel.REVIEW,
                             )
                             pending[approvalId] = PendingPermission(request, response)
                             eventBus.emit(RuntimeEvent.ToolRequested(sessionId, request))

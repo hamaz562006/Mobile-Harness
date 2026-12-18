@@ -1974,25 +1974,25 @@ class RuntimeInstaller(private val context: Context) {
         // [FORK-START: fork-webfetch-permission]
         hook.writeText(
             """#!/bin/sh
-INPUT=$(cat)
-case "$INPUT" in
+INPUT=${'$'}(cat)
+case "${'$'}INPUT" in
   *'"WebFetch"'*|*'"WebSearch"'*)
-    ID="req-$(date +%s)-$$"
-    REQ="/pocket-bridge/${ID}.request"
-    RESP="/pocket-bridge/${ID}.response"
-    printf '%s' "$INPUT" > "$REQ"
+    ID="req-${'$'}(date +%s)-${'$'}${'$'}"
+    REQ="/pocket-bridge/${'$'}{ID}.request"
+    RESP="/pocket-bridge/${'$'}{ID}.response"
+    printf '%s' "${'$'}INPUT" > "${'$'}REQ"
     WAITED=0
-    while [ ! -f "$RESP" ] && [ "$WAITED" -lt 240 ]; do
+    while [ ! -f "${'$'}RESP" ] && [ "${'$'}WAITED" -lt 240 ]; do
       sleep 0.5
-      WAITED=$((WAITED + 1))
+      WAITED=${'$'}((WAITED + 1))
     done
     DECISION="deny"
-    if [ -f "$RESP" ]; then
-      DECISION=$(cat "$RESP" | tr -d '\r\n ')
-      rm -f "$RESP"
+    if [ -f "${'$'}RESP" ]; then
+      DECISION=${'$'}(cat "${'$'}RESP" | tr -d '\r\n ')
+      rm -f "${'$'}RESP"
     fi
-    rm -f "$REQ"
-    if [ "$DECISION" = "allow" ]; then
+    rm -f "${'$'}REQ"
+    if [ "${'$'}DECISION" = "allow" ]; then
       printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}'
     else
       printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"Permission denied by user"}}}'
