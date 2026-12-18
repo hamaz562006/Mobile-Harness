@@ -6944,18 +6944,35 @@ private fun ChatTab(
     // [FORK-END: fork-chat-actions]
     Column(Modifier.fillMaxSize().imePadding()) {
         // [FORK-START: fork-chat-actions]
-        if (messages.isNotEmpty() && !readOnly && !isRunning) {
+        if (messages.isNotEmpty() && !readOnly) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.End,
             ) {
-                TextButton(onClick = { confirmClearChat = true }) {
-                    Icon(Icons.Default.Delete, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
+                TextButton(
+                    onClick = {
+                        if (isRunning) {
+                            Toast.makeText(
+                                chatCtx,
+                                if (isFaChat) "ابتدا پاسخ در حال اجرا را متوقف کنید" else "Stop the running reply first",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        } else {
+                            confirmClearChat = true
+                        }
+                    },
+                ) {
+                    Icon(
+                        Icons.Default.Delete,
+                        null,
+                        Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.error.copy(alpha = if (isRunning) 0.45f else 1f),
+                    )
                     Spacer(Modifier.width(4.dp))
                     Text(
                         if (isFaChat) "پاک کردن چت" else "Clear chat",
                         fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.error,
+                        color = MaterialTheme.colorScheme.error.copy(alpha = if (isRunning) 0.45f else 1f),
                     )
                 }
             }
@@ -7778,27 +7795,48 @@ private fun MessageBubble(
                         ) {
                             Icon(Icons.Default.ContentCopy, if (isFa) "کپی" else "Copy", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        if (canModify) {
+                        val actionAlpha = if (canModify) 1f else 0.38f
+                        val blockedHint = {
+                            Toast.makeText(
+                                context,
+                                if (isFa) "ابتدا پاسخ در حال اجرا را متوقف کنید" else "Stop the running reply first",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                        IconButton(
+                            onClick = { if (canModify) { draftEdit = message.text; editing = true } else blockedHint() },
+                            modifier = Modifier.size(30.dp),
+                        ) {
+                            Icon(
+                                Icons.Default.Edit,
+                                if (isFa) "ویرایش" else "Edit",
+                                Modifier.size(15.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = actionAlpha),
+                            )
+                        }
+                        if (onResend != null) {
                             IconButton(
-                                onClick = { draftEdit = message.text; editing = true },
+                                onClick = { if (canModify) onResend() else blockedHint() },
                                 modifier = Modifier.size(30.dp),
                             ) {
-                                Icon(Icons.Default.Edit, if (isFa) "ویرایش" else "Edit", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Icon(
+                                    Icons.Default.Refresh,
+                                    if (isFa) "ارسال مجدد" else "Resend",
+                                    Modifier.size(15.dp),
+                                    tint = MaterialTheme.colorScheme.primary.copy(alpha = actionAlpha),
+                                )
                             }
-                            if (onResend != null) {
-                                IconButton(
-                                    onClick = onResend,
-                                    modifier = Modifier.size(30.dp),
-                                ) {
-                                    Icon(Icons.Default.Refresh, if (isFa) "ارسال مجدد" else "Resend", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.primary)
-                                }
-                            }
-                            IconButton(
-                                onClick = onDelete,
-                                modifier = Modifier.size(30.dp),
-                            ) {
-                                Icon(Icons.Default.Delete, if (isFa) "حذف" else "Delete", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.error)
-                            }
+                        }
+                        IconButton(
+                            onClick = { if (canModify) onDelete() else blockedHint() },
+                            modifier = Modifier.size(30.dp),
+                        ) {
+                            Icon(
+                                Icons.Default.Delete,
+                                if (isFa) "حذف" else "Delete",
+                                Modifier.size(15.dp),
+                                tint = MaterialTheme.colorScheme.error.copy(alpha = actionAlpha),
+                            )
                         }
                     }
                 }

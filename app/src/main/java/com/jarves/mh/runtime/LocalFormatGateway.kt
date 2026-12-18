@@ -180,7 +180,9 @@ internal class LocalFormatGateway(
     private fun fromOpenAi(source: JSONObject, model: String): JSONObject {
         val message = source.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message") ?: JSONObject()
         val content = JSONArray()
-        val text = message.optString("content")
+        // [FORK-START: fork-null-text-guard]
+        val text = if (message.isNull("content")) "" else message.optString("content").takeUnless { it == "null" }.orEmpty()
+        // [FORK-END: fork-null-text-guard]
         if (text.isNotBlank()) content.put(JSONObject().put("type", "text").put("text", text))
         val calls = message.optJSONArray("tool_calls") ?: JSONArray()
         for (index in 0 until calls.length()) {
@@ -363,7 +365,9 @@ internal class LocalFormatGateway(
     private fun contentText(array: JSONArray): String = buildString {
         for (index in 0 until array.length()) {
             val item = array.optJSONObject(index) ?: continue
-            if (item.optString("type") == "text") append(item.optString("text"))
+            // [FORK-START: fork-null-text-guard]
+            if (item.optString("type") == "text" && !item.isNull("text")) append(item.optString("text").takeUnless { it == "null" }.orEmpty())
+            // [FORK-END: fork-null-text-guard]
         }
     }
 
