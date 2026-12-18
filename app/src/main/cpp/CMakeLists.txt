@@ -25,7 +25,9 @@ set_target_properties(talloc PROPERTIES OUTPUT_NAME talloc SOVERSION 2)
 
 add_library(android-shmem SHARED "${SHM_ROOT}/shmem.c")
 target_include_directories(android-shmem PUBLIC "${SHM_ROOT}")
+# [FORK-START: app-id]
 target_compile_definitions(android-shmem PRIVATE _PATH_TMP="/data/data/com.hamaz.mobileharness/cache/")
+# [FORK-END: app-id]
 target_link_libraries(android-shmem PRIVATE log android)
 
 set(PROOT_SOURCES

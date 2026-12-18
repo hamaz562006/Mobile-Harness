@@ -7,7 +7,9 @@ enum class AppLanguage(
 ) {
     SYSTEM("system", "System Default", "Default"),
     ENGLISH("en", "English", "English"),
+    // [FORK-START: locales]
     FARSI("fa", "Farsi", "فارسی");
+    // [FORK-END: locales]
 
     companion object {
         fun fromCode(code: String?): AppLanguage =

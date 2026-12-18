@@ -1,0 +1,27 @@
+# [FORK-OWNED] 1code harness upstream-sync protection rules.
+# Enable the 'ours' merge driver once per clone with:
+#   git config merge.ours.driver true
+
+PROGRESS.md merge=ours
+FORK_SYNC.md merge=ours
+mobile-harness-update.json merge=ours
+app/fork.gradle.kts merge=ours
+app/src/main/res/xml/locales_config.xml merge=ours
+app/src/main/res/values-fa/** merge=ours
+app/src/main/res/font/** merge=ours
+app/src/main/assets/fonts/** merge=ours
+app/src/main/java/com/jarves/mh/MhApp.kt merge=ours
+app/src/main/java/com/jarves/mh/router/** merge=ours
+app/src/main/java/com/jarves/mh/model/FallbackPolicy.kt merge=ours
+app/src/main/java/com/jarves/mh/model/ProviderCatalog.kt merge=ours
+app/src/main/java/com/jarves/mh/runtime/FallbackChain.kt merge=ours
+app/src/main/java/com/jarves/mh/runtime/FallbackUpstream.kt merge=ours
+app/src/main/java/com/jarves/mh/runtime/SharedChangeControl.kt merge=ours
+app/src/main/java/com/jarves/mh/runtime/LocalFormatGateway.kt merge=ours
+app/src/main/java/com/jarves/mh/ui/FallbackEditorSection.kt merge=ours
+app/src/main/java/com/jarves/mh/ui/ModelMetaLabels.kt merge=ours
+app/src/main/java/com/jarves/mh/ui/theme/Theme.kt merge=ours
+.github/workflows/android-ci.yml merge=ours
+.github/workflows/sync-upstream.yml merge=ours
+scripts/sync-upstream.sh merge=ours
+scripts/verify-fork-hooks.py merge=ours

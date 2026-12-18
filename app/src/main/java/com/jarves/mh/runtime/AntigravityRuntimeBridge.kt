@@ -175,19 +175,15 @@ private suspend fun stopAfterTerminalResult(process: Process) {
     }
 }
 
-/**
- * Native Google OAuth path for Antigravity CLI.
- * Shared Free models / OpenAI-compatible providers are handled by [MainViewModel.activeRuntime]
- * routing to Claude/DSH drivers so Fallbacks stay one shared feature.
- */
 class AntigravityRuntimeBridge(
-
     private val context: Context,
     private val model: () -> String,
     private val effort: () -> String,
     private val conversationId: (String) -> String?,
     private val saveConversationId: (String, String) -> Unit,
-    private val changeControl: SharedChangeControl,
+    // [FORK-START: shared-control]
+    private val changeControl: SharedChangeControl = SharedChangeControl(context),
+    // [FORK-END: shared-control]
 ) : RuntimeBridge {
     private val installer = RuntimeInstaller(context)
     private val checkpoints = changeControl.checkpoints
@@ -202,7 +198,7 @@ class AntigravityRuntimeBridge(
     @Volatile private var taskStartedAtElapsedRealtime = 0L
     @Volatile private var lastForegroundProgressAt = 0L
 
-    fun configureProjectRoot(projectId: String, rootPath: String) = changeControl.configureProjectRoot(projectId, rootPath)
+    fun configureProjectRoot(projectId: String, rootPath: String) = checkpoints.configureProjectRoot(projectId, rootPath)
 
     /**
      * Lightweight connectivity probe: sends a tiny hello to agy and returns its
@@ -324,6 +320,7 @@ class AntigravityRuntimeBridge(
         prompt: String,
         conversationHistory: List<ChatMessage>,
         provider: ProviderProfile,
+        selectedSkill: String?,
     ): String = withContext(Dispatchers.IO + NonCancellable) {
         val sessionId = UUID.randomUUID().toString()
         val sessionStartedAtMillis = System.currentTimeMillis()
@@ -340,6 +337,7 @@ class AntigravityRuntimeBridge(
             return@withContext sessionId
         }
 
+        var skillSession: AgentSkillSession? = null
         runCatching {
             RuntimeTaskController.stopAction = {
                 userStopRequested = true
@@ -351,6 +349,10 @@ class AntigravityRuntimeBridge(
             val workspace = checkpoints.ensureWorkspace(projectId)
             checkpoints.createCheckpoint(projectId, workspace)
             val before = checkpoints.snapshot(workspace)
+            val guestWorkspace = "/workspace/$projectSlug"
+            skillSession = AgentSkillSession.prepare(context, installed, com.jarves.mh.model.AgentKind.ANTIGRAVITY,
+                projectId, workspace, guestWorkspace, selectedSkill)
+            val selectedPrompt = skillSession?.prompt(prompt, selectedSkill) ?: prompt
             val command = antigravityCommand(model(), effort(), conversationId(projectId))
             val process = installer.process(
                 installed.proot,
@@ -358,14 +360,15 @@ class AntigravityRuntimeBridge(
                 workspace,
                 emptyMap(),
                 command,
-                guestWorkspacePath = "/workspace/$projectSlug",
+                guestWorkspacePath = guestWorkspace,
+                extraBinds = skillSession?.binds.orEmpty(),
                 emulateHardLinks = false,
             )
             activeProcess = process
             if (userStopRequested) process.destroy()
             val request = JSONObject()
                 .put("event", "user")
-                .put("message", JSONObject().put("content", antigravityWorkspacePrompt(projectSlug, prompt)))
+                .put("message", JSONObject().put("content", antigravityWorkspacePrompt(projectSlug, selectedPrompt)))
                 .toString() + "\n"
             process.outputStream.write(request.toByteArray())
             process.outputStream.flush()
@@ -493,6 +496,7 @@ class AntigravityRuntimeBridge(
             if (userStopRequested) cancelForegroundRuntime()
             else finishForegroundRuntime(false, projectSlug, message)
         }
+        skillSession?.close()
         activeProcess = null
         activeSessionId = null
         activeProjectSlug = ""
@@ -517,21 +521,56 @@ class AntigravityRuntimeBridge(
 
     override suspend fun stopActiveSession() = activeSessionId?.let { stopSession(it) } ?: Unit
 
-    override suspend fun undoLastChanges(projectId: String): Boolean =
-        changeControl.undoLastChanges(projectId)
+    override suspend fun undoLastChanges(projectId: String): Boolean = withContext(Dispatchers.IO) {
+        val checkpoint = checkpoints.checkpointDir(projectId)
+        val backup = File(checkpoint, "project")
+        val paths = checkpoints.readChangedPaths(projectId)
+        if (!backup.isDirectory || paths.isEmpty()) return@withContext false
+        val workspace = checkpoints.ensureWorkspace(projectId)
+        paths.forEach { restore(workspace, backup, it) }
+        checkpoint.deleteRecursively()
+        true
+    }
 
-    override suspend fun acceptLastChanges(projectId: String) =
-        changeControl.acceptLastChanges(projectId)
+    override suspend fun acceptLastChanges(projectId: String): Unit = withContext(Dispatchers.IO) {
+        checkpoints.checkpointDir(projectId).deleteRecursively()
+        Unit
+    }
 
-    override suspend fun loadPendingChanges(projectId: String): List<ChangeItem> =
-        changeControl.loadPendingChanges(projectId)
+    override suspend fun loadPendingChanges(projectId: String): List<ChangeItem> = withContext(Dispatchers.IO) {
+        val paths = checkpoints.readChangedPaths(projectId)
+        if (paths.isEmpty()) emptyList() else checkpoints.buildChangeDetails(projectId, checkpoints.ensureWorkspace(projectId), paths)
+    }
 
-    override suspend fun undoFileChange(projectId: String, path: String): Boolean =
-        changeControl.undoFileChange(projectId, path)
+    override suspend fun undoFileChange(projectId: String, path: String): Boolean = withContext(Dispatchers.IO) {
+        if (path !in checkpoints.readChangedPaths(projectId)) return@withContext false
+        restore(checkpoints.ensureWorkspace(projectId), File(checkpoints.checkpointDir(projectId), "project"), path)
+        checkpoints.removeChangedPath(projectId, path)
+        true
+    }
 
-    override suspend fun acceptFileChange(projectId: String, path: String): Boolean =
-        changeControl.acceptFileChange(projectId, path)
+    override suspend fun acceptFileChange(projectId: String, path: String): Boolean = withContext(Dispatchers.IO) {
+        if (path !in checkpoints.readChangedPaths(projectId)) return@withContext false
+        val workspace = checkpoints.ensureWorkspace(projectId)
+        val backup = File(checkpoints.checkpointDir(projectId), "project")
+        val current = checkpoints.safeWorkspaceFile(workspace, path)
+        val baseline = checkpoints.safeWorkspaceFile(backup, path)
+        if (current.isFile) {
+            baseline.parentFile?.mkdirs()
+            current.copyTo(baseline, overwrite = true)
+        } else baseline.delete()
+        checkpoints.removeChangedPath(projectId, path)
+        true
+    }
 
+    private fun restore(workspace: File, backup: File, path: String) {
+        val target = checkpoints.safeWorkspaceFile(workspace, path)
+        val original = checkpoints.safeWorkspaceFile(backup, path)
+        if (original.isFile) {
+            target.parentFile?.mkdirs()
+            original.copyTo(target, overwrite = true)
+        } else target.delete()
+    }
 
     private suspend fun emitCompleted(sessionId: String) {
         if (finished.add(sessionId)) eventBus.emit(RuntimeEvent.SessionCompleted(sessionId))
@@ -618,27 +657,72 @@ class AntigravityRuntimeBridge(
 }
 
 internal fun antigravityFriendlyError(raw: String, diagnostic: String = ""): String {
-    val value = "$raw $diagnostic".replace(Regex("\\s+"), " ").trim()
+    val rawValue = raw.replace(Regex("\\s+"), " ").trim()
+    val diagnosticValue = diagnostic.replace(Regex("\\s+"), " ").trim()
+    val combined = "$rawValue $diagnosticValue".trim()
+    // A network failure explains a "not logged in" that agy reports when it cannot refresh the token.
+    if (ANTIGRAVITY_NETWORK_ERRORS.any { combined.contains(it, ignoreCase = true) }) {
+        return "Antigravity could not reach Google. Check your internet or DNS connection, then try again."
+    }
+    // The raw error decides first. agy's log tail often contains old or unrelated auth lines,
+    // which used to hide the real quota or model error behind "needs Google sign-in" and then
+    // cleared the saved sign-in, trapping AI Pro users in a sign-in loop (#95).
+    return antigravityErrorCategory(rawValue, allowGenericAuth = true)
+        ?: antigravityErrorCategory(diagnosticValue, allowGenericAuth = false)
+        ?: when {
+            rawValue.isBlank() -> "Antigravity could not complete the task."
+            else -> rawValue.take(500)
+        }
+}
+
+/** The friendly message the app shows when agy really needs a new Google sign-in. */
+internal const val ANTIGRAVITY_SIGN_IN_MESSAGE = "Antigravity needs Google sign-in. Open Settings → Coding agent."
+
+private fun antigravityErrorCategory(value: String, allowGenericAuth: Boolean): String? {
+    if (value.isBlank()) return null
     return when {
-        ANTIGRAVITY_NETWORK_ERRORS.any { value.contains(it, ignoreCase = true) } ->
-            "Antigravity could not reach Google. Check your internet or DNS connection, then try again."
-        value.contains("authentication required", true) ||
-            value.contains("authentication failed", true) ||
-            value.contains("not signed in", true) ||
-            value.contains("not logged in", true) ->
-            "Antigravity needs Google sign-in. Open Settings → Coding agent."
+        ANTIGRAVITY_MODEL_ERRORS.any { value.contains(it, ignoreCase = true) } ||
+            (value.contains("model", true) && (value.contains("invalid", true) || value.contains("unknown", true))) ->
+            "The selected Antigravity model is not available for this account. Open Settings → Coding agent, refresh models and pick another one."
+        ANTIGRAVITY_QUOTA_ERRORS.any { value.contains(it, ignoreCase = true) } ->
+            "Your Antigravity account is out of credits or quota for this model. Pick another model, check the account plan or wait for the quota to reset."
+        value.contains("account ineligible", true) || value.contains("ineligible_account", true) ->
+            "Google says this account can't use Antigravity CLI yet. Check the account's Google AI plan, or sign in with another account."
         isStaleAntigravityConversation(value) ->
             "The previous Antigravity conversation is no longer available. Send your message again to start a new one."
-        value.contains("out of credits", true) || value.contains("quota", true) ->
-            "Your Antigravity account is out of credits. Check the account plan or wait for credits to reset."
+        value.contains("authentication required. run 'agy' to log in", true) ||
+            (allowGenericAuth && ANTIGRAVITY_AUTH_ERRORS.any { value.contains(it, ignoreCase = true) }) ->
+            ANTIGRAVITY_SIGN_IN_MESSAGE
         value.contains("timed out", true) || value.contains("timeout", true) ->
             "Antigravity reached the 60-minute task limit. Your files were kept."
-        value.contains("model", true) && (value.contains("invalid", true) || value.contains("unknown", true)) ->
-            "The selected Antigravity model is unavailable. Refresh models in Settings."
-        value.isBlank() -> "Antigravity could not complete the task."
-        else -> raw.replace(Regex("\\s+"), " ").trim().take(500)
+        else -> null
     }
 }
+
+private val ANTIGRAVITY_AUTH_ERRORS = listOf(
+    "authentication required",
+    "authentication failed",
+    "not signed in",
+    "not logged in",
+    "not logged into",
+)
+
+private val ANTIGRAVITY_QUOTA_ERRORS = listOf(
+    "out of credits",
+    "quota",
+    "resource_exhausted",
+    "resource exhausted",
+    "insufficient",
+    "remaining credits",
+    "rate limit",
+)
+
+private val ANTIGRAVITY_MODEL_ERRORS = listOf(
+    "is no longer available",
+    "invalid model",
+    "model not found",
+    "unsupported model",
+)
 
 /**
  * agy already ignores a --conversation ID it cannot find and starts fresh, so

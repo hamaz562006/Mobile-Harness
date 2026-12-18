@@ -1,8 +1,8 @@
 package com.jarves.mh
 
-import android.content.ComponentCallbacks2
 import android.content.Context
 import android.os.Bundle
+import android.content.ComponentCallbacks2
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.compose.setContent
@@ -23,23 +23,49 @@ import com.jarves.mh.ui.AppStrings
 import com.jarves.mh.ui.LocaleHelper
 import com.jarves.mh.ui.MainViewModel
 import com.jarves.mh.ui.PocketDevApp
+import com.jarves.mh.ui.RecoveryScreen
+// [FORK-START: installer-resume]
 import com.jarves.mh.runtime.AndroidAppInstaller
+// [FORK-END: installer-resume]
+import com.jarves.mh.ui.theme.AppThemeMode
 import com.jarves.mh.ui.theme.PocketTheme
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
     private var appliedLanguageCode: String? = null
 
+    // Apply the in-app language to the Activity itself, not only to the Compose tree:
+    // dialogs, dropdown menus and popups get their own window whose context is the Activity.
     override fun attachBaseContext(newBase: Context) {
         appliedLanguageCode = AppStrings.languageCode(newBase)
         super.attachBaseContext(AppStrings.context(newBase))
     }
-
     private val mainViewModel: MainViewModel by viewModels()
+    private var inRecovery = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        CrashGuard.install(this)
+        if (savedInstanceState == null) CrashGuard.onLaunch(this)
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (CrashGuard.shouldShowRecovery(this)) {
+            inRecovery = true
+            setContent {
+                PocketTheme(themeMode = AppThemeMode.DARK) {
+                    RecoveryScreen(onTryAgain = {
+                        CrashGuard.markHealthy(this)
+                        inRecovery = false
+                        recreate()
+                    })
+                }
+            }
+            return
+        }
         setContent {
+            LaunchedEffect(Unit) {
+                delay(CrashGuard.HEALTHY_AFTER_MILLIS)
+                CrashGuard.markHealthy(this@MainActivity)
+            }
             val vm = mainViewModel
             val state by vm.state.collectAsStateWithLifecycle()
             LaunchedEffect(state.languageCode) {
@@ -51,18 +77,14 @@ class MainActivity : ComponentActivity() {
             }
             val localizedConfiguration = localizedContext.resources.configuration
             val layoutDirection: LayoutDirection =
-                if (localizedConfiguration.layoutDirection == android.view.View.LAYOUT_DIRECTION_RTL) {
-                    Rtl
-                } else {
-                    Ltr
-                }
+                if (localizedConfiguration.layoutDirection == android.view.View.LAYOUT_DIRECTION_RTL) Rtl else Ltr
             CompositionLocalProvider(
                 LocalContext provides localizedContext,
                 LocalConfiguration provides localizedConfiguration,
                 LocalLayoutDirection provides layoutDirection,
                 LocalActivityResultRegistryOwner provides this,
             ) {
-                // PocketTheme applies Vazirmatn Typography + LocalTextStyle to the ENTIRE app tree.
+                // [FORK-START: theme-accent]
                 PocketTheme(
                     themeMode = state.themeMode,
                     accentColor = state.accentColor,
@@ -70,19 +92,23 @@ class MainActivity : ComponentActivity() {
                 ) {
                     PocketDevApp(vm)
                 }
+                // [FORK-END: theme-accent]
             }
         }
     }
 
     @Suppress("DEPRECATION")
+    // [FORK-START: installer-resume]
+    @Suppress("DEPRECATION")
     override fun onResume() {
         super.onResume()
         AndroidAppInstaller.onHostResumed(this)
     }
+    // [FORK-END: installer-resume]
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+        if (!inRecovery && level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
             mainViewModel.releaseMemoryCaches()
         }
     }

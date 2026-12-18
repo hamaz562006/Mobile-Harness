@@ -32,6 +32,15 @@ enum class ProviderKind(
         fixedBaseUrl = true,
         fixedProtocol = true,
     ),
+    OPENCODE_GO(
+        "OpenCode Go",
+        "Models through the OpenCode Go subscription",
+        ProviderProtocol.ANTHROPIC_GATEWAY,
+        "https://opencode.ai/inference/go/anthropic",
+        "deepseek-v4.1-flash",
+        fixedBaseUrl = true,
+        fixedProtocol = true,
+    ),
     NVIDIA_NIM(
         "NVIDIA NIM",
         "OpenAI-compatible models hosted by NVIDIA",
@@ -41,6 +50,7 @@ enum class ProviderKind(
         fixedBaseUrl = true,
         fixedProtocol = true,
     ),
+    // [FORK-START: fork-providers]
     FREE_MODELS(
         "Free models",
         "Kilo free pool · no API key (same path as AndroidHarness)",
@@ -60,6 +70,7 @@ enum class ProviderKind(
         "kr/claude-sonnet-4.5",
         false,
     ),
+    // [FORK-END: fork-providers]
 }
 
 /**
@@ -101,14 +112,19 @@ enum class AgentKind(
 
 /** Provider kinds usable with [AgentKind.DEEPSEEK_HARNESS]. Claude OAuth login has no dsh equivalent. */
 val DEEPSEEK_HARNESS_PROVIDERS: Set<ProviderKind> = setOf(
+    // [FORK-START: fork-providers]
     ProviderKind.FREE_MODELS,
+    // [FORK-END: fork-providers]
     ProviderKind.DEEPSEEK,
     ProviderKind.ANTHROPIC,
     ProviderKind.LLM_ROUTER,
     ProviderKind.KIMI,
     ProviderKind.NVIDIA_NIM,
+    ProviderKind.OPENCODE_GO,
     ProviderKind.CUSTOM,
+    // [FORK-START: fork-providers]
     ProviderKind.NINE_ROUTER,
+    // [FORK-END: fork-providers]
 )
 
 val DSH_PROTOCOL_PROVIDERS: Set<ProviderKind> = setOf(
@@ -120,6 +136,7 @@ val DSH_PROTOCOL_PROVIDERS: Set<ProviderKind> = setOf(
 
 fun defaultDshApiForProvider(kind: ProviderKind): String = when (kind) {
     ProviderKind.OPENCODE_ZEN -> "openai-responses"
+    ProviderKind.OPENCODE_GO -> "anthropic-messages"
     ProviderKind.NVIDIA_NIM, ProviderKind.FREE_MODELS, ProviderKind.NINE_ROUTER -> "openai-completions"
     else -> "anthropic-messages"
 }
@@ -152,12 +169,13 @@ fun providerProtocolForAgent(profile: ProviderProfile, agent: AgentKind): Provid
 }
 
 /**
- * Provider choices for the selected coding agent — see [ProviderCatalog].
- * OpenCode Zen is excluded there (third-party clients blocked upstream).
- * NINE_ROUTER is special and only appears after link, not in this onboarding list.
+ * Provider choices shown for the selected coding agent. OpenCode Zen is no longer offered: its
+ * gateway does not permit use from third-party clients. The enum entry stays so saved profiles
+ * still load; [AppPreferences.loadProvider] moves them to the agent's default provider.
  */
+// [FORK-START: provider-catalog]
 fun providersForAgent(agent: AgentKind): List<ProviderKind> = ProviderCatalog.providersFor(agent)
-
+// [FORK-END: provider-catalog]
 
 data class ProviderProfile(
     val kind: ProviderKind,
@@ -170,6 +188,7 @@ data class ProviderProfile(
     val openRouterProviderOrder: String = "",
     /** Whether OpenRouter may use providers outside [openRouterProviderOrder]. */
     val openRouterAllowFallbacks: Boolean = true,
+    val customHeaders: String = "",
 ) {
     /** Effective base URL: fixed kinds always resolve to their constant, ignoring stored drift. */
     val resolvedBaseUrl: String get() = if (kind.fixedBaseUrl) kind.defaultBaseUrl else baseUrl
@@ -179,6 +198,25 @@ data class ProviderProfile(
             .map(String::trim)
             .filter(String::isNotBlank)
             .distinct()
+}
+
+/** Parses the same newline-delimited HTTP header format that Claude Code accepts. */
+internal fun parseCustomProviderHeaders(text: String): Map<String, String>? {
+    val headers = linkedMapOf<String, String>()
+    val names = mutableSetOf<String>()
+    val headerName = Regex("[!#\$%&'*+.^_`|~0-9A-Za-z-]+")
+    for (line in text.lineSequence().filter(String::isNotBlank)) {
+        val separator = line.indexOf(':')
+        if (separator <= 0) return null
+        val name = line.substring(0, separator).trim()
+        val value = line.substring(separator + 1).trim(' ', '\t')
+        if (!headerName.matches(name) || value.isEmpty() ||
+            value.any { it != '\t' && it !in ' '..'~' } ||
+            !names.add(name.lowercase(Locale.ROOT))
+        ) return null
+        headers[name] = value
+    }
+    return headers
 }
 
 enum class ProjectKind { PROJECT, QUICK_PROJECT }

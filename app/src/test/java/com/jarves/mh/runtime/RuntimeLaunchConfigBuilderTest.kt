@@ -9,6 +9,31 @@ import org.junit.Test
 
 class RuntimeLaunchConfigBuilderTest {
     @Test
+    fun claudeCustomGatewayReceivesNormalizedHeaders() {
+        val profile = ProviderProfile(
+            ProviderKind.CUSTOM,
+            "https://gateway.example",
+            "claude-model",
+            customHeaders = "X-Tenant:  example \r\nAuthorization: Bearer test:token",
+        )
+
+        val config = RuntimeLaunchConfigBuilder.build(profile)
+        assertEquals(
+            "X-Tenant: example\nAuthorization: Bearer test:token",
+            config.environment["ANTHROPIC_CUSTOM_HEADERS"],
+        )
+        assertNull(RuntimeLaunchConfigBuilder.build(profile.copy(kind = ProviderKind.ANTHROPIC))
+            .environment["ANTHROPIC_CUSTOM_HEADERS"])
+    }
+
+    @Test
+    fun malformedAndDuplicateCustomHeadersAreRejected() {
+        assertNull(com.jarves.mh.model.parseCustomProviderHeaders("X-Tenant example"))
+        assertNull(com.jarves.mh.model.parseCustomProviderHeaders("X-Tenant: one\nx-tenant: two"))
+        assertNull(com.jarves.mh.model.parseCustomProviderHeaders("X-Tenant: one\u0000two"))
+    }
+
+    @Test
     fun gatewayProfileUsesCustomBaseUrlAndModel() {
         val config = RuntimeLaunchConfigBuilder.build(
             ProviderProfile(ProviderKind.LLM_ROUTER, "https://gateway.example/", "model-a", true),
@@ -97,5 +122,17 @@ class RuntimeLaunchConfigBuilderTest {
 
         assertEquals("http://127.0.0.1:12345", config.environment["ANTHROPIC_BASE_URL"])
         assertEquals("claude-sonnet-4-6", config.environment["ANTHROPIC_MODEL"])
+    }
+
+    @Test
+    fun openCodeGoUsesFixedAnthropicBaseWithoutLocalGateway() {
+        val config = RuntimeLaunchConfigBuilder.build(
+            ProviderProfile(ProviderKind.OPENCODE_GO, baseUrl = "https://evil.example/"),
+            authToken = "oc_sk_secret",
+        )
+
+        assertEquals("https://opencode.ai/inference/go/anthropic", config.environment["ANTHROPIC_BASE_URL"])
+        assertEquals("deepseek-v4.1-flash", config.environment["ANTHROPIC_MODEL"])
+        assertEquals("oc_sk_secret", config.environment["ANTHROPIC_AUTH_TOKEN"])
     }
 }

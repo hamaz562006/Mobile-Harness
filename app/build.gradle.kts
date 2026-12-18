@@ -1,3 +1,9 @@
+import com.android.apksig.ApkSigner
+import com.android.build.gradle.tasks.PackageAndroidArtifact
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.security.PrivateKey
+import java.security.cert.X509Certificate
 import java.util.Properties
 import org.gradle.api.tasks.Sync
 
@@ -19,16 +25,6 @@ val uploadStorePath = providers.environmentVariable("MH_UPLOAD_STORE_FILE").orNu
 val uploadStorePassword = providers.environmentVariable("MH_UPLOAD_STORE_PASSWORD").orNull
 val uploadKeyAlias = providers.environmentVariable("MH_UPLOAD_KEY_ALIAS").orNull
 val uploadKeyPassword = providers.environmentVariable("MH_UPLOAD_KEY_PASSWORD").orNull
-val debugStorePath = providers.environmentVariable("MH_DEBUG_STORE_FILE").orNull
-val debugStorePassword = providers.environmentVariable("MH_DEBUG_STORE_PASSWORD").orNull
-val debugKeyAlias = providers.environmentVariable("MH_DEBUG_KEY_ALIAS").orNull
-val debugKeyPassword = providers.environmentVariable("MH_DEBUG_KEY_PASSWORD").orNull
-val hasDebugSigning = listOf(
-    debugStorePath,
-    debugStorePassword,
-    debugKeyAlias,
-    debugKeyPassword,
-).all { !it.isNullOrBlank() }
 val hasUploadSigning = listOf(
     uploadStorePath,
     uploadStorePassword,
@@ -37,16 +33,11 @@ val hasUploadSigning = listOf(
 ).all { !it.isNullOrBlank() }
 val runtimeReleaseBaseUrl =
     "https://github.com/techjarves/Mobile-Harness/releases/download/runtime-2026.09.4"
-// Fork: do not auto-update from techjarves releases. Owner checks upstream periodically.
+// [FORK-START: update-url]
 val appUpdateManifestUrl = ""
+// [FORK-END: update-url]
 val runtimeBundleDir = rootProject.layout.projectDirectory.dir("dist/runtime-bundles")
 val generatedRuntimeAssets = layout.buildDirectory.dir("generated/runtime-assets")
-
-val prepareBundledAgentAssets = tasks.register<Sync>("prepareBundledAgentAssets") {
-    // Online APK ships with NO embedded runtime/agent bundles.
-    // Core + agents download on demand during setup (matches product intent).
-    into(generatedRuntimeAssets.map { it.dir("shared/runtime") })
-}
 
 val prepareOfflineRuntimeAssets = tasks.register<Sync>("prepareOfflineRuntimeAssets") {
     from(
@@ -72,14 +63,6 @@ android {
     ndkVersion = providers.gradleProperty("mhNdkVersion").orNull ?: "28.2.13676358"
 
     signingConfigs {
-        if (hasDebugSigning) {
-            create("stableDebug") {
-                storeFile = rootProject.file(checkNotNull(debugStorePath))
-                storePassword = checkNotNull(debugStorePassword)
-                keyAlias = checkNotNull(debugKeyAlias)
-                keyPassword = checkNotNull(debugKeyPassword)
-            }
-        }
         if (hasUploadSigning) {
             create("upload") {
                 storeFile = rootProject.file(checkNotNull(uploadStorePath))
@@ -96,15 +79,15 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.hamaz.mobileharness"
+        applicationId = "com.jarves.mh"
         minSdk = 28
-        // targetSdk 34+ so sideloaded builds are not flagged by Play Protect as
-        // "built for an older version of Android". PRoot path is exercised on CI.
-        targetSdk = 36
+        // The direct APK retains the proven target-28 PRoot execution path. The
+        // Play build targets current Android while its runtime path is validated.
+        targetSdk = if (playBuild) 36 else 28
         // Keep literal defaults so F-Droid's static manifest parser can detect
         // the tagged release. Gradle properties may still override Play builds.
-        versionCode = 69
-        versionName = "1.0.68"
+        versionCode = 12
+        versionName = "1.0.11"
         providers.gradleProperty("appVersionCode").orNull?.toIntOrNull()?.let { versionCode = it }
         providers.gradleProperty("appVersionName").orNull?.let { versionName = it }
 
@@ -142,13 +125,9 @@ android {
     }
 
     sourceSets.getByName("offline").assets.srcDir(generatedRuntimeAssets.map { it.dir("offline") })
-    sourceSets.getByName("main").assets.srcDir(generatedRuntimeAssets.map { it.dir("shared") })
 
     buildTypes {
         debug {
-            if (hasDebugSigning) {
-                signingConfig = signingConfigs.getByName("stableDebug")
-            }
             buildConfigField(
                 "String",
                 "TEST_OPENROUTER_API_KEY",
@@ -190,12 +169,6 @@ android {
 tasks.matching { it.name.startsWith("mergeOffline") && it.name.endsWith("Assets") }
     .configureEach { dependsOn(prepareOfflineRuntimeAssets) }
 
-tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }
-    .configureEach { dependsOn(prepareBundledAgentAssets) }
-
-tasks.matching { it.name.contains("lint", ignoreCase = true) }
-    .configureEach { dependsOn(prepareBundledAgentAssets) }
-
 tasks.matching { it.name.contains("Offline") && it.name.contains("lint", ignoreCase = true) }
     .configureEach { dependsOn(prepareOfflineRuntimeAssets) }
 
@@ -213,6 +186,58 @@ tasks.register("playReadinessCheck") {
     }
 }
 
+// AGP silently skips the v1 (JAR) signature whenever minSdk >= 24, even with
+// enableV1Signing = true, so release APKs shipped with v2 only. Several OEM
+// package installers (vivo, Infinix/XOS, some Samsung and Motorola builds)
+// reject such APKs as "package appears to be invalid". Re-sign every packaged
+// release APK with apksig, forcing v1 + v2 + v3, and write a SHA-256 checksum
+// next to it so users can verify the download.
+fun resignReleaseApk(apk: File) {
+    val storeFile = rootProject.file(checkNotNull(uploadStorePath))
+    val keyStore = KeyStore.getInstance(storeFile, checkNotNull(uploadStorePassword).toCharArray())
+    val alias = checkNotNull(uploadKeyAlias)
+    val key = keyStore.getKey(alias, checkNotNull(uploadKeyPassword).toCharArray()) as PrivateKey
+    val certs = keyStore.getCertificateChain(alias).map { it as X509Certificate }
+    val signer = ApkSigner.SignerConfig.Builder("MHUPLOAD", key, certs).build()
+    val signed = File(apk.parentFile, apk.name + ".signing")
+    ApkSigner.Builder(listOf(signer))
+        .setInputApk(apk)
+        .setOutputApk(signed)
+        .setMinSdkVersion(24)
+        .setV1SigningEnabled(true)
+        .setV2SigningEnabled(true)
+        .setV3SigningEnabled(true)
+        .build()
+        .sign()
+    check(signed.renameTo(apk) || (apk.delete() && signed.renameTo(apk))) {
+        "Could not replace ${apk.name} with its re-signed copy."
+    }
+    val digest = MessageDigest.getInstance("SHA-256")
+    apk.inputStream().use { input ->
+        val buffer = ByteArray(1 shl 16)
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            digest.update(buffer, 0, read)
+        }
+    }
+    val hex = digest.digest().joinToString("") { "%02x".format(it) }
+    File(apk.parentFile, apk.name + ".sha256").writeText("$hex  ${apk.name}\n")
+}
+
+tasks.withType(PackageAndroidArtifact::class.java)
+    .matching { it.name.startsWith("package") && it.name.endsWith("Release") }
+    .configureEach {
+        val packageTask = this
+        doLast {
+            if (!hasUploadSigning) return@doLast
+            packageTask.outputDirectory.get().asFile
+                .walkTopDown()
+                .filter { it.isFile && it.extension == "apk" }
+                .forEach(::resignReleaseApk)
+        }
+    }
+
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2025.02.00"))
     implementation("androidx.core:core-ktx:1.15.0")
@@ -227,6 +252,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("org.apache.commons:commons-compress:1.27.1")
+    implementation("org.yaml:snakeyaml:2.4")
     implementation("com.github.luben:zstd-jni:1.5.7-12@aar")
 
     testImplementation("junit:junit:4.13.2")
@@ -234,3 +260,7 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
+
+// [FORK-START: gradle-overlay]
+apply(from = "fork.gradle.kts")
+// [FORK-END: gradle-overlay]

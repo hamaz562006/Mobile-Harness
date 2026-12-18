@@ -1,0 +1,71 @@
+--- artifacts/file_generation/ttl=63d/intermediate/fork/Mobile-Harness-main/app/src/main/java/com/jarves/mh/runtime/AndroidAppInstallReceiver.kt	2026-12-17 22:17:07.000000000 +0000
++++ artifacts/file_generation/ttl=63d/intermediate/upstream/Mobile-Harness-main/app/src/main/java/com/jarves/mh/runtime/AndroidAppInstallReceiver.kt	2026-11-30 11:03:11.000000000 +0000
+@@ -9,51 +9,32 @@
+ import com.jarves.mh.ui.AppStrings
+ 
+ class AndroidAppInstallReceiver : BroadcastReceiver() {
+-    override fun onReceive(context: Context, intent: Intent?) {
+-        if (intent == null || intent.action != AndroidAppInstaller.ACTION_INSTALL_RESULT) return
++    override fun onReceive(context: Context, intent: Intent) {
++        if (intent.action != AndroidAppInstaller.ACTION_INSTALL_RESULT) return
+         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+-        val operationId = intent.getStringExtra(AndroidAppInstaller.EXTRA_OPERATION_ID) ?: return
+-        val launchAfterInstall = intent.getBooleanExtra(AndroidAppInstaller.EXTRA_LAUNCH_AFTER, true)
+-
++        val operationId = intent.getStringExtra(AndroidAppInstaller.EXTRA_OPERATION_ID).orEmpty()
++        val launchAfterInstall = intent.getBooleanExtra(AndroidAppInstaller.EXTRA_LAUNCH_AFTER_INSTALL, true)
+         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+-            val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT) ?: return
+-            confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+-            context.startActivity(confirm)
++            @Suppress("DEPRECATION")
++            val userAction = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
++            userAction?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
++            userAction?.let(context::startActivity)
+             return
+         }
+-
+         if (status != PackageInstaller.STATUS_SUCCESS) {
+-            val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
+-                ?: AppStrings.get(context, R.string.rt_apk_install_failed)
+-            AndroidAppInstaller.completeFromCallback(
+-                operationId = operationId,
+-                packageName = intent.getStringExtra(PackageInstaller.EXTRA_PACKAGE_NAME),
+-                success = false,
+-                launched = false,
+-                message = message,
+-            )
++            val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: AppStrings.get(context, R.string.rt_apk_install_failed)
++            AndroidAppInstaller.publish(AndroidInstallEvent(operationId, null, false, false, message))
++            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+             return
+         }
+-
+-        val packageName = intent.getStringExtra(PackageInstaller.EXTRA_PACKAGE_NAME)
++        val packageName = intent.getStringExtra(PackageInstaller.EXTRA_PACKAGE_NAME) ?: return
+         intent.getStringExtra(AndroidAppInstaller.EXTRA_APK_FINGERPRINT)?.let { fingerprint ->
+-            if (packageName != null) {
+-                AndroidAppInstaller.rememberInstalled(context, packageName, fingerprint)
+-            }
++            AndroidAppInstaller.rememberInstalled(context, packageName, fingerprint)
+         }
+-        val launched = launchAfterInstall && packageName != null && AndroidAppInstaller.launch(context, packageName)
+-        AndroidAppInstaller.completeFromCallback(
+-            operationId = operationId,
+-            packageName = packageName,
+-            success = true,
+-            launched = launched,
+-        )
+-        if (launchAfterInstall && packageName != null && !launched) {
+-            Toast.makeText(
+-                context,
+-                AppStrings.get(context, R.string.rt_apk_installed_open_launcher, packageName),
+-                Toast.LENGTH_LONG,
+-            ).show()
++        val launched = launchAfterInstall && AndroidAppInstaller.launch(context, packageName)
++        AndroidAppInstaller.publish(AndroidInstallEvent(operationId, packageName, true, launched))
++        if (launchAfterInstall && !launched) {
++            Toast.makeText(context, AppStrings.get(context, R.string.rt_apk_installed_open_launcher, packageName), Toast.LENGTH_LONG).show()
+         }
+     }
+ }

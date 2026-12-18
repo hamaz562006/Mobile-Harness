@@ -35,8 +35,6 @@
     <string name="settings_subtitle">Preferences &amp; Configuration</string>
     <string name="settings_appearance">Appearance</string>
     <string name="settings_language">Language</string>
-    <string name="settings_reliability">Reliable execution</string>
-    <string name="settings_reliability_subtitle">Notifications, background, and task protection</string>
     <string name="settings_tools">Developer tools</string>
     <string name="settings_runtime">Linux runtime</string>
     <string name="settings_privacy">Privacy policy</string>
@@ -212,15 +210,14 @@
     <string name="provider_use_another_agent">Use another coding agent</string>
     <string name="provider_skip_setup_later">Skip, set up later in Settings</string>
     <string name="provider_beta">Beta</string>
-    <string name="provider_free_badge">Free</string>
     <string name="provider_title_claude">Claude subscription</string>
     <string name="provider_title_anthropic">Anthropic API</string>
     <string name="provider_title_openrouter">OpenRouter</string>
     <string name="provider_title_deepseek">DeepSeek</string>
     <string name="provider_title_kimi">Kimi</string>
     <string name="provider_title_opencode">OpenCode Zen</string>
+    <string name="provider_title_opencode_go">OpenCode Go</string>
     <string name="provider_title_nvidia">NVIDIA NIM</string>
-    <string name="provider_title_free_models">Free models</string>
     <string name="provider_title_custom">Custom API</string>
     <string name="provider_subtitle_claude">Pro, Max, Team or Enterprise</string>
     <string name="provider_subtitle_anthropic">Usage billed through Console</string>
@@ -228,8 +225,8 @@
     <string name="provider_subtitle_deepseek">Use your DeepSeek API key</string>
     <string name="provider_subtitle_anthropic_compatible">Anthropic-compatible endpoint</string>
     <string name="provider_subtitle_opencode">Models through the OpenCode Zen gateway</string>
+    <string name="provider_subtitle_opencode_go">Models through the OpenCode Go subscription</string>
     <string name="provider_subtitle_nvidia">OpenAI-compatible models hosted by NVIDIA</string>
-    <string name="provider_subtitle_free_models">Kilo free pool · no API key</string>
     <string name="provider_gateway_protocol">Gateway protocol</string>
     <string name="provider_gateway_protocol_help">Pick the protocol your gateway speaks; DeepSeek Harness routes it directly.</string>
     <string name="provider_models_found">Found %1$d available models.</string>
@@ -389,6 +386,12 @@
     <string name="diagnostics_cache_busy">Wait for active work to finish before clearing output</string>
     <string name="diagnostics_cache_cleared">Disposable runtime output cleared</string>
 
+    <!-- [FORK-START: fork-strings] -->
+    <string name="settings_reliability">Reliable execution</string>
+    <string name="settings_reliability_subtitle">Notifications, background, and task protection</string>
+    <string name="provider_free_badge">Free</string>
+    <string name="provider_title_free_models">Free models</string>
+    <string name="provider_subtitle_free_models">Kilo free pool · no API key</string>
     <string name="agent_provider_help">Tap any provider below to switch. Your current settings are saved automatically so you can come back later.</string>
     <string name="agent_provider_configured_count">%1$d providers configured for this agent</string>
     <string name="agent_provider_saved_badge">Saved</string>
@@ -423,7 +426,6 @@
     <string name="fallback_subtitle_active">On · %1$d backup model(s)</string>
     <string name="fallback_pick_hint">Models from providers you have set up in Agent.</string>
     <string name="fallback_pick_empty">No models available. Configure a provider first.</string>
-
     <string name="provider_title_nine_router">9Router</string>
     <string name="provider_subtitle_nine_router">Local OpenAI-compatible router · port 20128</string>
     <string name="special_providers_title">Special providers</string>
@@ -437,15 +439,12 @@
     <string name="nine_router_add_provider">Add provider</string>
     <string name="nine_router_refresh_provider">Refresh provider link</string>
     <string name="nine_router_help">After install + Start, Add to providers auto-creates an OpenAI-compatible provider at http://127.0.0.1:20128/v1. Connect upstream models in the 9Router dashboard. Up to 20 API keys per provider with rotation.</string>
-
-
     <string name="nine_router_open_dashboard">Dashboard</string>
     <string name="nine_router_check_updates">Check updates</string>
     <string name="nine_router_updating">Updating 9Router…</string>
     <string name="nine_router_up_to_date">9Router is up to date</string>
     <string name="nine_router_update_available">Update available: %1$s</string>
     <string name="nine_router_error_retry">Retry install</string>
-
     <string name="nine_router_phase_need_runtime">Need runtime</string>
     <string name="nine_router_phase_install">Ready to install</string>
     <string name="nine_router_phase_installing">Installing</string>
@@ -457,8 +456,6 @@
     <string name="nine_router_phase_error">Error</string>
     <string name="download_progress_mb">%1$s / %2$s MB</string>
     <string name="runtime_msg_downloading_progress">Downloading: %1$s / %2$s MB</string>
-
-
     <string name="ws_github_allow_workflows">Allow editing GitHub Actions workflows</string>
     <string name="ws_github_use_pat">Use a personal access token</string>
     <string name="ws_github_pat_label">Personal access token</string>
@@ -470,7 +467,6 @@
     <string name="vm_github_pat_empty">Enter a personal access token</string>
     <string name="vm_github_pat_signing_in">Signing in with token…</string>
     <string name="vm_github_pat_failed">Token sign-in failed</string>
-
     <string name="ws_github_commit_push">Commit &amp; push</string>
     <string name="ws_github_commit_message">Commit message</string>
     <string name="ws_github_commit_placeholder">Update from Mobile Harness</string>
@@ -484,9 +480,7 @@
     <string name="vm_github_nothing_to_commit">Nothing to commit</string>
     <string name="vm_github_push_ok">Pushed to GitHub</string>
     <string name="vm_github_push_failed">Commit/push failed: %1$s</string>
-
     <string name="ws_github_commit_note_public">Works on the open project after a public clone. Push to GitHub still needs write access (your credentials or a token).</string>
-
     <string name="ws_update_from_zip">Update from ZIP</string>
     <string name="ws_updating_from_zip">Updating…</string>
     <string name="vm_update_zip_busy">Finish the current operation before updating from ZIP</string>
@@ -496,4 +490,5 @@
     <string name="vm_update_zip_success">Updated “%1$s” from ZIP</string>
     <string name="vm_update_zip_failed_restored">Update failed; previous files restored. %1$s</string>
     <string name="vm_update_zip_failed_keep_backup">Update failed and restore was incomplete. Recovery data was kept. %1$s</string>
+    <!-- [FORK-END: fork-strings] -->
 </resources>

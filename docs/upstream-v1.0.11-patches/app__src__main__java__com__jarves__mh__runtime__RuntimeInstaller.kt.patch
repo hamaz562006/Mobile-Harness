@@ -1,0 +1,837 @@
+--- artifacts/file_generation/ttl=63d/intermediate/fork/Mobile-Harness-main/app/src/main/java/com/jarves/mh/runtime/RuntimeInstaller.kt	2026-12-17 22:17:07.000000000 +0000
++++ artifacts/file_generation/ttl=63d/intermediate/upstream/Mobile-Harness-main/app/src/main/java/com/jarves/mh/runtime/RuntimeInstaller.kt	2026-11-30 11:03:11.000000000 +0000
+@@ -18,6 +18,8 @@
+ import java.util.zip.ZipInputStream
+ import kotlinx.coroutines.delay
+ import kotlinx.coroutines.ensureActive
++import kotlinx.coroutines.sync.Mutex
++import kotlinx.coroutines.sync.withLock
+ import kotlinx.coroutines.withTimeout
+ import kotlin.coroutines.coroutineContext
+ import com.jarves.mh.model.DevStack
+@@ -27,6 +29,20 @@
+ import org.apache.commons.compress.compressors.zstandard.ZstdCompressorInputStream
+ import org.json.JSONObject
+ 
++internal fun isBelowAntigravityMinimum(version: String): Boolean =
++    isVersionNewer(RuntimeInstaller.AGY_MINIMUM_VERSION, version)
++
++private fun isVersionNewer(candidate: String, current: String): Boolean {
++    fun parts(value: String) = Regex("\\d+").findAll(value).map { it.value.toIntOrNull() ?: 0 }.toList()
++    val left = parts(candidate)
++    val right = parts(current)
++    repeat(maxOf(left.size, right.size)) { index ->
++        val comparison = (left.getOrElse(index) { 0 }).compareTo(right.getOrElse(index) { 0 })
++        if (comparison != 0) return comparison > 0
++    }
++    return candidate != current && !candidate.contains("alpha", true) && !candidate.contains("rc", true)
++}
++
+ data class InstalledRuntime(
+     val proot: File,
+     val rootfs: File,
+@@ -177,8 +193,6 @@
+             onProgress(RuntimeInstallProgress(str(R.string.rt_install_preparing_runtime), 0.03f))
+             val archive = obtainRuntimeBundle(
+                 CORE_BUNDLE,
+-                // Online: Core is downloaded when needed (README Online Edition).
+-                // Offline flavor embeds Core via OFFLINE_RUNTIME_BUNDLES.
+                 preferEmbedded = BuildConfig.OFFLINE_RUNTIME_BUNDLES,
+                 from = 0.03f,
+                 to = 0.25f,
+@@ -196,7 +210,7 @@
+                 validate = ::isValidCoreRootfs,
+             )
+             writeResolver()
+-            if (archive.parentFile == downloads) archive.delete()
++            archive.delete()
+         }
+ 
+         check(ensureRootfsCompatibilityLinks()) { "Core runtime has an invalid Linux filesystem layout" }
+@@ -244,9 +258,8 @@
+     }
+ 
+     /**
+-     * Installs one coding agent on demand. Safe to call again: an already-installed
+-     * agent returns immediately without network access. Every coding agent is a
+-     * separate overlay and is fetched or loaded only when selected.
++     * Installs one coding agent on demand. Current installations return without a
++     * network request. Older Antigravity installations receive the pinned minimum.
+      */
+     suspend fun ensureAgentInstalled(
+         agent: com.jarves.mh.model.AgentKind,
+@@ -386,8 +399,10 @@
+                 }
+             }
+             installed[com.jarves.mh.model.AgentKind.ANTIGRAVITY]?.let { current ->
+-                runCatching { fetchAgyManifest().getString("version") }.getOrNull()
+-                    ?.takeIf { isVersionNewer(it, current) }?.let { latest ->
++                val latest = runCatching { fetchAgyManifest().getString("version") }.getOrNull()
++                    ?.takeIf { it.matches(AGY_VERSION_PATTERN) && !isBelowAntigravityMinimum(it) }
++                    ?: AGY_MINIMUM_VERSION
++                latest.takeIf { isVersionNewer(it, current) }?.let { latest ->
+                         put(com.jarves.mh.model.AgentKind.ANTIGRAVITY, AgentUpdateInfo(current, latest))
+                     }
+             }
+@@ -435,40 +450,83 @@
+         claudeMarker.writeText(latest)
+     }
+ 
++    internal fun requiredAntigravityUpdate(): AgentUpdateInfo? {
++        if (!isAgentInstalled(com.jarves.mh.model.AgentKind.ANTIGRAVITY)) return null
++        return agyVersion.takeIf(::isBelowAntigravityMinimum)
++            ?.let { AgentUpdateInfo(it, AGY_MINIMUM_VERSION) }
++    }
++
+     private suspend fun updateAgy(
+         runtime: InstalledRuntime,
+         expectedVersion: String,
+         onProgress: suspend (RuntimeInstallProgress) -> Unit,
++    ) = agyInstallMutex.withLock {
++        val current = agyVersion
++        if (File(rootfs, AGY_GUEST_PATH.removePrefix("/")).canExecute() &&
++            (current == expectedVersion || isVersionNewer(current, expectedVersion))
++        ) return@withLock
++        if (expectedVersion == AGY_MINIMUM_VERSION) {
++            installAgyRelease(runtime.proot, AGY_MINIMUM_VERSION, AGY_RELEASE_URL, AGY_RELEASE_SHA512, onProgress)
++        } else {
++            val manifest = fetchAgyManifest()
++            val latest = manifest.getString("version")
++            check(latest == expectedVersion && !isBelowAntigravityMinimum(latest)) {
++                str(R.string.rt_install_newer_release, "Antigravity")
++            }
++            installAgyRelease(runtime.proot, latest, manifest.getString("url"), manifest.getString("sha512"), onProgress)
++        }
++    }
++
++    private suspend fun installAgyRelease(
++        proot: File,
++        version: String,
++        url: String,
++        sha512: String,
++        onProgress: suspend (RuntimeInstallProgress) -> Unit,
+     ) {
+-        val manifest = fetchAgyManifest()
+-        val latest = manifest.getString("version")
+-        check(latest == expectedVersion) { str(R.string.rt_install_newer_release, "Antigravity") }
+-        val downloaded = File(downloads, "antigravity-$latest-linux-arm64.tar.gz")
+-        val agyDownloadLabel = str(R.string.rt_install_downloading_version, "Antigravity CLI", latest)
+-        downloadVerified(manifest.getString("url"), downloaded, manifest.getString("sha512"), algorithm = "SHA-512") { bytes, total ->
++        require(version.matches(AGY_VERSION_PATTERN)) { "Unexpected Antigravity version" }
++        val archive = runtimeBundleDownloadFile(
++            downloads, context.noBackupFilesDir, "antigravity", "antigravity-$version-linux-arm64.tar.gz",
++        )
++        val label = str(R.string.rt_install_downloading_version, "Antigravity CLI", version)
++        downloadVerified(
++            url, archive, sha512, algorithm = "SHA-512",
++            expectedBytes = AGY_RELEASE_BYTES.takeIf { version == AGY_MINIMUM_VERSION },
++        ) { bytes, total ->
++            coroutineContext.ensureActive()
+             val ratio = if (total > 0L) bytes.toFloat() / total else 0f
+-            onProgress(RuntimeInstallProgress(agyDownloadLabel, ratio * 0.9f, bytes, total.takeIf { it > 0L }, event = RuntimeInstallEvent.DOWNLOAD))
++            onProgress(RuntimeInstallProgress(label, ratio * 0.9f, bytes, total.takeIf { it > 0L }, event = RuntimeInstallEvent.DOWNLOAD))
+         }
++
+         val destination = File(rootfs, AGY_GUEST_PATH.removePrefix("/"))
+-        var found = false
+-        TarArchiveInputStream(GzipCompressorInputStream(BufferedInputStream(downloaded.inputStream()))).use { archive ->
+-            var entry = archive.nextEntry
+-            while (entry != null) {
+-                if (entry.isFile && entry.name.removePrefix("./") == "antigravity") {
+-                    val staged = File(destination.parentFile, ".agy-$latest.installing")
+-                    FileOutputStream(staged).use { archive.copyTo(it) }
+-                    Os.chmod(staged.absolutePath, 0b111101101)
+-                    Os.rename(staged.absolutePath, destination.absolutePath)
+-                    found = true
+-                    break
++        destination.parentFile?.mkdirs()
++        val staged = File(destination.parentFile, ".agy-$version.installing")
++        val stagedMarker = File(agyMarker.parentFile, ".pocket-agy-version.installing")
++        try {
++            TarArchiveInputStream(GzipCompressorInputStream(BufferedInputStream(archive.inputStream()))).use { tar ->
++                while (true) {
++                    val entry = tar.nextEntry ?: error("Antigravity update archive is incomplete")
++                    if (entry.isFile && entry.name.removePrefix("./") == "antigravity") {
++                        FileOutputStream(staged).use { output -> tar.copyTo(output) }
++                        break
++                    }
+                 }
+-                entry = archive.nextEntry
+             }
++            Os.chmod(staged.absolutePath, 0b111101101)
++            val verifyLabel = str(R.string.rt_install_update_verify_failed, "Antigravity CLI")
++            val stagedGuestPath = "${AGY_GUEST_PATH.substringBeforeLast('/')}/${staged.name}"
++            val reportedVersion = verifyGuest(proot, "$stagedGuestPath --version", verifyLabel)
++            check(reportedVersion.lineSequence().any { it.trim() == version }) { verifyLabel }
++            coroutineContext.ensureActive()
++
++            stagedMarker.writeText(version)
++            Os.rename(staged.absolutePath, destination.absolutePath)
++            Os.rename(stagedMarker.absolutePath, agyMarker.absolutePath)
++            archive.delete()
++        } finally {
++            staged.delete()
++            stagedMarker.delete()
+         }
+-        downloaded.delete()
+-        check(found) { "Antigravity update archive is incomplete" }
+-        verifyGuest(runtime.proot, "$AGY_GUEST_PATH --version", str(R.string.rt_install_update_verify_failed, "Antigravity CLI"))
+-        agyMarker.writeText(latest)
+     }
+ 
+     private suspend fun updateDsh(
+@@ -533,16 +591,6 @@
+         fetchText("https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_arm64.json"),
+     )
+ 
+-    private fun isVersionNewer(candidate: String, current: String): Boolean {
+-        fun parts(value: String) = Regex("\\d+").findAll(value).map { it.value.toIntOrNull() ?: 0 }.toList()
+-        val left = parts(candidate)
+-        val right = parts(current)
+-        repeat(maxOf(left.size, right.size)) { index ->
+-            val comparison = (left.getOrElse(index) { 0 }).compareTo(right.getOrElse(index) { 0 })
+-            if (comparison != 0) return comparison > 0
+-        }
+-        return candidate != current && !candidate.contains("alpha", true) && !candidate.contains("rc", true)
+-    }
+ 
+     /**
+      * Older Core bundles stored Claude Code and its version in Core-owned markers.
+@@ -590,19 +638,10 @@
+         fraction: Float,
+         onProgress: suspend (RuntimeInstallProgress) -> Unit,
+     ) {
+-        if (isAgentInstalled(com.jarves.mh.model.AgentKind.ANTIGRAVITY)) return
+-        installRuntimeOverlay(
+-            bundle = AGY_BUNDLE,
+-            message = str(R.string.rt_install_installing_version, "Antigravity CLI", AGY_VERSION),
+-            from = fraction,
+-            to = 0.995f,
+-            onProgress = onProgress,
+-            forceEmbedded = false,
+-        )
+-        verifyGuest(proot, "$AGY_GUEST_PATH --version", str(R.string.rt_install_verify_failed, "Antigravity CLI"))
+-        agyMarker.writeText(AGY_VERSION)
+-        require(isAgentInstalled(com.jarves.mh.model.AgentKind.ANTIGRAVITY)) {
+-            "Antigravity CLI installation is incomplete"
++        updateAgy(InstalledRuntime(proot, rootfs), AGY_MINIMUM_VERSION) { progress ->
++            onProgress(progress.copy(
++                fraction = fraction + progress.fraction * (0.995f - fraction),
++            ))
+         }
+     }
+ 
+@@ -714,328 +753,6 @@
+         onProgress(RuntimeInstallProgress(str(R.string.rt_install_stack_ready, stack.localizedLabel(context)), 1f))
+     }
+ 
+-
+-
+-    data class EnsurePlatformsResult(
+-        val alreadyPresent: Set<Int>,
+-        val stillMissing: Set<Int>,
+-        val errors: List<String>,
+-        val installedNow: Set<Int> = emptySet(),
+-    )
+-
+-    /**
+-     * Install missing Android platform packages for any project compileSdk.
+-     * Strategy (works without pre-bundled cmdline-tools):
+-     * 1) Ensure Google cmdline-tools (sdkmanager) under the SDK root
+-     * 2) sdkmanager "platforms;android-N"
+-     * 3) Fallback: download platform-N zip from dl.google.com and extract
+-     */
+-    suspend fun ensureAndroidPlatforms(
+-        apiLevels: Set<Int>,
+-        onProgress: suspend (RuntimeInstallProgress) -> Unit = {},
+-    ): EnsurePlatformsResult {
+-        val required = apiLevels.filter { it in 21..36 }.toSortedSet()
+-        if (required.isEmpty()) {
+-            return EnsurePlatformsResult(emptySet(), emptySet(), emptyList())
+-        }
+-        val androidHome = File(rootfs, "root/android-sdk")
+-        androidHome.mkdirs()
+-        val missing = required.filter { api ->
+-            !File(androidHome, "platforms/android-$api/android.jar").isFile
+-        }.toSortedSet()
+-        val present = (required - missing).toSet()
+-        if (missing.isEmpty()) {
+-            onProgress(RuntimeInstallProgress("All required platforms already present: $required", 1f))
+-            return EnsurePlatformsResult(present, emptySet(), emptyList())
+-        }
+-
+-        val errors = mutableListOf<String>()
+-        val installedNow = mutableSetOf<Int>()
+-
+-        onProgress(RuntimeInstallProgress("Ensuring Android cmdline-tools (sdkmanager)…", 0.02f, indeterminate = true))
+-        val cmdlineError = runCatching { ensureAndroidCmdlineTools(androidHome, onProgress) }.exceptionOrNull()
+-        if (cmdlineError != null) {
+-            errors += "cmdline-tools: ${cmdlineError.message}"
+-            onProgress(RuntimeInstallProgress("cmdline-tools unavailable; will try direct platform download", 0.05f))
+-        } else {
+-            onProgress(RuntimeInstallProgress("cmdline-tools ready", 0.08f))
+-        }
+-
+-        val total = missing.size.coerceAtLeast(1)
+-        missing.forEachIndexed { index, api ->
+-            val base = 0.1f + 0.8f * (index.toFloat() / total)
+-            onProgress(RuntimeInstallProgress("Installing platforms;android-$api…", base, indeterminate = true))
+-            var ok = File(androidHome, "platforms/android-$api/android.jar").isFile
+-            if (!ok && findSdkManager(androidHome) != null) {
+-                val sdkErr = runCatching {
+-                    installPlatformWithSdkManager(androidHome, api, onProgress)
+-                }.exceptionOrNull()
+-                ok = File(androidHome, "platforms/android-$api/android.jar").isFile
+-                if (!ok && sdkErr != null) {
+-                    errors += "sdkmanager android-$api: ${sdkErr.message?.take(400)}"
+-                }
+-            }
+-            if (!ok) {
+-                onProgress(RuntimeInstallProgress("Direct download platforms;android-$api…", base + 0.05f, indeterminate = true))
+-                val dlErr = runCatching {
+-                    installPlatformFromGoogleZip(androidHome, api, onProgress)
+-                }.exceptionOrNull()
+-                ok = File(androidHome, "platforms/android-$api/android.jar").isFile
+-                if (!ok) {
+-                    errors += "direct android-$api: ${dlErr?.message?.take(400) ?: "android.jar still missing"}"
+-                }
+-            }
+-            if (ok) {
+-                installedNow += api
+-                onProgress(RuntimeInstallProgress("Verified platforms;android-$api", 0.1f + 0.8f * ((index + 1f) / total)))
+-            }
+-        }
+-
+-        val stillMissing = missing.filter {
+-            !File(androidHome, "platforms/android-$it/android.jar").isFile
+-        }.toSet()
+-        onProgress(
+-            RuntimeInstallProgress(
+-                if (stillMissing.isEmpty()) "Required platforms ready: $required"
+-                else "Still missing platforms: $stillMissing",
+-                1f,
+-            ),
+-        )
+-        return EnsurePlatformsResult(present, stillMissing, errors, installedNow)
+-    }
+-
+-    private fun findSdkManager(androidHome: File): File? {
+-        val latest = File(androidHome, "cmdline-tools/latest/bin/sdkmanager")
+-        if (latest.isFile) return latest
+-        return File(androidHome, "cmdline-tools").listFiles()
+-            ?.mapNotNull { File(it, "bin/sdkmanager").takeIf(File::isFile) }
+-            ?.firstOrNull()
+-    }
+-
+-    private suspend fun ensureAndroidCmdlineTools(
+-        androidHome: File,
+-        onProgress: suspend (RuntimeInstallProgress) -> Unit,
+-    ) {
+-        if (findSdkManager(androidHome) != null) return
+-        onProgress(RuntimeInstallProgress("Downloading Android cmdline-tools…", 0.03f, indeterminate = true))
+-        val zip = File(context.cacheDir, "commandlinetools-linux.zip")
+-        downloadFileNoChecksum(CMDLINE_TOOLS_URL, zip) { downloaded, total ->
+-            if (total > 0L) {
+-                onProgress(
+-                    RuntimeInstallProgress(
+-                        "Downloading cmdline-tools…",
+-                        0.03f,
+-                        downloadedBytes = downloaded,
+-                        totalBytes = total,
+-                    ),
+-                )
+-            }
+-        }
+-        val dest = File(androidHome, "cmdline-tools/latest")
+-        dest.parentFile?.mkdirs()
+-        if (dest.exists()) dest.deleteRecursively()
+-        // Zip root is usually "cmdline-tools/" — extract then normalize to latest/
+-        val extractRoot = File(context.cacheDir, "cmdline-tools-extract-${System.nanoTime()}")
+-        extractRoot.mkdirs()
+-        try {
+-            unzipTo(zip, extractRoot)
+-            val nested = sequenceOf(
+-                File(extractRoot, "cmdline-tools"),
+-                extractRoot,
+-            ).firstOrNull { dir -> File(dir, "bin/sdkmanager").isFile || dir.listFiles()?.any { File(it, "bin/sdkmanager").isFile } == true }
+-                ?: error("sdkmanager not found inside cmdline-tools archive")
+-            val source = when {
+-                File(nested, "bin/sdkmanager").isFile -> nested
+-                else -> nested.listFiles()?.firstOrNull { File(it, "bin/sdkmanager").isFile }
+-                    ?: error("sdkmanager not found in extracted cmdline-tools")
+-            }
+-            source.copyRecursively(dest, overwrite = true)
+-            File(dest, "bin").listFiles()?.forEach { runCatching { android.system.Os.chmod(it.absolutePath, 0b111101101) } }
+-        } finally {
+-            extractRoot.deleteRecursively()
+-            zip.delete()
+-        }
+-        check(findSdkManager(androidHome) != null) { "cmdline-tools install failed" }
+-    }
+-
+-    private suspend fun installPlatformWithSdkManager(
+-        androidHome: File,
+-        api: Int,
+-        onProgress: suspend (RuntimeInstallProgress) -> Unit,
+-    ) {
+-        val runtime = installedRuntime()
+-        val outputFile = File(context.cacheDir, "sdkmanager-platform-$api-${System.nanoTime()}.log")
+-        try {
+-            val script = """
+-                set +e
+-                export ANDROID_HOME=/root/android-sdk
+-                export ANDROID_SDK_ROOT=/root/android-sdk
+-                SM=""
+-                if [ -x /root/android-sdk/cmdline-tools/latest/bin/sdkmanager ]; then
+-                  SM=/root/android-sdk/cmdline-tools/latest/bin/sdkmanager
+-                else
+-                  SM=${'$'}(ls /root/android-sdk/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1)
+-                fi
+-                if [ -z "${'$'}SM" ] || [ ! -x "${'$'}SM" ]; then
+-                  echo "sdkmanager not executable"
+-                  exit 127
+-                fi
+-                echo "Using ${'$'}SM"
+-                yes 2>/dev/null | "${'$'}SM" --sdk_root=/root/android-sdk --licenses >/tmp/sdk-licenses-${'$'}${'$'}.log 2>&1 || true
+-                yes 2>/dev/null | "${'$'}SM" --sdk_root=/root/android-sdk "platforms;android-$api"
+-                EC=${'$'}?
+-                test -f /root/android-sdk/platforms/android-$api/android.jar
+-                exit ${'$'}?
+-            """.trimIndent()
+-            val process = process(
+-                runtime.proot,
+-                runtime.rootfs,
+-                File(rootfs, "root"),
+-                emptyMap(),
+-                listOf("/usr/bin/bash", "-lc", script),
+-                guestWorkspacePath = "/root",
+-                outputFile = outputFile,
+-            )
+-            val exit = process.waitFor()
+-            val log = runCatching { outputFile.readText() }.getOrDefault("")
+-            if (!File(androidHome, "platforms/android-$api/android.jar").isFile) {
+-                error("sdkmanager exit=$exit: ${log.takeLast(600)}")
+-            }
+-            onProgress(RuntimeInstallProgress("sdkmanager installed android-$api", 0.5f))
+-        } finally {
+-            outputFile.delete()
+-        }
+-    }
+-
+-    private suspend fun installPlatformFromGoogleZip(
+-        androidHome: File,
+-        api: Int,
+-        onProgress: suspend (RuntimeInstallProgress) -> Unit,
+-    ) {
+-        val candidates = platformZipCandidates(api)
+-        var lastError: String? = null
+-        for (url in candidates) {
+-            onProgress(RuntimeInstallProgress("Downloading ${url.substringAfterLast('/')}", 0.4f, indeterminate = true))
+-            val zip = File(context.cacheDir, "platform-$api-${System.nanoTime()}.zip")
+-            try {
+-                downloadFileNoChecksum(url, zip) { downloaded, total ->
+-                    if (total > 0L) {
+-                        onProgress(
+-                            RuntimeInstallProgress(
+-                                "Downloading platform-$api…",
+-                                0.45f,
+-                                downloadedBytes = downloaded,
+-                                totalBytes = total,
+-                            ),
+-                        )
+-                    }
+-                }
+-                val extractRoot = File(context.cacheDir, "platform-extract-$api-${System.nanoTime()}")
+-                extractRoot.mkdirs()
+-                try {
+-                    unzipTo(zip, extractRoot)
+-                    // Archives contain android-<api>/ or platform files at root
+-                    val sourceDir = sequenceOf(
+-                        File(extractRoot, "android-$api"),
+-                        extractRoot.listFiles()?.firstOrNull { File(it, "android.jar").isFile },
+-                        extractRoot.takeIf { File(it, "android.jar").isFile },
+-                    ).filterNotNull().firstOrNull { File(it, "android.jar").isFile }
+-                        ?: error("android.jar not found in ${url.substringAfterLast('/')}")
+-                    val dest = File(androidHome, "platforms/android-$api")
+-                    if (dest.exists()) dest.deleteRecursively()
+-                    dest.parentFile?.mkdirs()
+-                    sourceDir.copyRecursively(dest, overwrite = true)
+-                    check(File(dest, "android.jar").isFile) { "copy failed for android-$api" }
+-                    return
+-                } finally {
+-                    extractRoot.deleteRecursively()
+-                }
+-            } catch (error: Throwable) {
+-                lastError = "${url.substringAfterLast('/')}: ${error.message}"
+-            } finally {
+-                zip.delete()
+-            }
+-        }
+-        error(lastError ?: "No platform zip worked for API $api")
+-    }
+-
+-    private fun platformZipCandidates(api: Int): List<String> {
+-        val base = "https://dl.google.com/android/repository"
+-        // Prefer known package names; try a few revisions for each API.
+-        val names = when (api) {
+-            36 -> listOf("platform-36_r01.zip", "platform-36-ext1_r01.zip")
+-            35 -> listOf("platform-35_r01.zip", "platform-35-ext1_r01.zip")
+-            34 -> listOf("platform-34-ext7_r03.zip", "platform-34-ext8_r01.zip", "platform-34_r03.zip", "platform-34_r02.zip")
+-            33 -> listOf("platform-33-ext5_r01.zip", "platform-33-ext4_r01.zip", "platform-33_r02.zip")
+-            32 -> listOf("platform-32_r01.zip")
+-            31 -> listOf("platform-31_r01.zip")
+-            30 -> listOf("platform-30_r03.zip", "platform-30_r01.zip")
+-            29 -> listOf("platform-29_r05.zip")
+-            28 -> listOf("platform-28_r06.zip")
+-            else -> listOf("platform-${api}_r01.zip", "platform-${api}_r02.zip", "platform-${api}_r03.zip")
+-        }
+-        return names.map { "$base/$it" }
+-    }
+-
+-    private suspend fun downloadFileNoChecksum(
+-        url: String,
+-        destination: File,
+-        onBytes: suspend (downloaded: Long, total: Long) -> Unit = { _, _ -> },
+-    ) {
+-        destination.parentFile?.mkdirs()
+-        val temporary = File(destination.parentFile, "${destination.name}.part")
+-        temporary.delete()
+-        val connection = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+-        connection.connectTimeout = 20_000
+-        connection.readTimeout = 180_000
+-        connection.instanceFollowRedirects = true
+-        connection.connect()
+-        if (connection.responseCode !in 200..299) {
+-            val code = connection.responseCode
+-            connection.disconnect()
+-            error("HTTP $code for $url")
+-        }
+-        val total = connection.contentLengthLong.takeIf { it >= 0L } ?: -1L
+-        connection.inputStream.use { input ->
+-            java.io.FileOutputStream(temporary).use { output ->
+-                val buffer = ByteArray(128 * 1024)
+-                var downloaded = 0L
+-                while (true) {
+-                    val count = input.read(buffer)
+-                    if (count < 0) break
+-                    output.write(buffer, 0, count)
+-                    downloaded += count
+-                    onBytes(downloaded, total)
+-                }
+-            }
+-        }
+-        connection.disconnect()
+-        if (destination.exists()) destination.delete()
+-        if (!temporary.renameTo(destination)) {
+-            temporary.copyTo(destination, overwrite = true)
+-            temporary.delete()
+-        }
+-    }
+-
+-    private fun unzipTo(zipFile: File, destination: File) {
+-        destination.mkdirs()
+-        java.util.zip.ZipInputStream(zipFile.inputStream().buffered()).use { zis ->
+-            while (true) {
+-                val entry = zis.nextEntry ?: break
+-                val name = entry.name.trimStart('/')
+-                if (name.isBlank() || name.contains("..")) continue
+-                val out = File(destination, name)
+-                if (entry.isDirectory) {
+-                    out.mkdirs()
+-                } else {
+-                    out.parentFile?.mkdirs()
+-                    java.io.FileOutputStream(out).use { zis.copyTo(it) }
+-                }
+-                zis.closeEntry()
+-            }
+-        }
+-    }
+-
+     /**
+      * Removes an optional development stack without touching projects or the core
+      * Node.js/Git runtime. Package-backed stacks are purged through dpkg; bundled
+@@ -1279,16 +996,15 @@
+         from: Float,
+         to: Float,
+         onProgress: suspend (RuntimeInstallProgress) -> Unit,
+-        forceEmbedded: Boolean = false,
+     ) {
+         // Stack overlays honor the same offline/online flavor as the Core bundle:
+         // the offline APK ships every stack bundle inside its assets, while the
+         // online APK fetches each one from the release URL on demand.
+-        val archive = obtainRuntimeBundle(bundle, preferEmbedded = forceEmbedded || BuildConfig.OFFLINE_RUNTIME_BUNDLES, from, to * 0.8f + from * 0.2f, onProgress)
++        val archive = obtainRuntimeBundle(bundle, preferEmbedded = BuildConfig.OFFLINE_RUNTIME_BUNDLES, from, to * 0.8f + from * 0.2f, onProgress)
+         onProgress(RuntimeInstallProgress(message, to * 0.8f + from * 0.2f, indeterminate = true))
+         extractZstdTar(archive, rootfs)
+         stripMacosMetadataArtifacts(rootfs)
+-        if (archive.parentFile == downloads) archive.delete()
++        archive.delete()
+         onProgress(RuntimeInstallProgress(str(R.string.rt_install_bundle_tools_installed, bundle.label), to))
+     }
+ 
+@@ -1328,10 +1044,10 @@
+         to: Float,
+         onProgress: suspend (RuntimeInstallProgress) -> Unit,
+     ): File {
+-        downloads.mkdirs()
+-        val destination = File(downloads, bundle.fileName)
+         val useEmbedded = preferEmbedded || BuildConfig.OFFLINE_RUNTIME_BUNDLES
+         if (useEmbedded) {
++            downloads.mkdirs()
++            val destination = File(downloads, bundle.fileName)
+             val loadingLabel = str(R.string.rt_install_loading_bundle, bundle.label)
+             onProgress(RuntimeInstallProgress(loadingLabel, from, 0, bundle.compressedBytes))
+             val temporary = File(downloads, "${bundle.fileName}.part")
+@@ -1358,9 +1074,10 @@
+             return destination
+         }
+ 
++        val destination = runtimeBundleDownloadFile(downloads, context.noBackupFilesDir, bundle.label, bundle.fileName)
+         val url = "${BuildConfig.RUNTIME_RELEASE_BASE_URL}/${bundle.fileName}"
+         val downloadingLabel = str(R.string.rt_install_downloading_bundle, bundle.label)
+-        downloadVerified(url, destination, bundle.sha256) { downloaded, total ->
++        downloadVerified(url, destination, bundle.sha256, expectedBytes = bundle.compressedBytes) { downloaded, total ->
+             val ratio = if (total > 0) downloaded.toFloat() / total else 0f
+             onProgress(RuntimeInstallProgress(downloadingLabel, from + ratio * (to - from), downloaded, total.takeIf { it > 0 }))
+         }
+@@ -1765,7 +1482,7 @@
+         .filter { it == '\t' || it.code >= 32 }
+         .take(MAX_TERMINAL_LINE)
+ 
+-    private suspend fun verifyGuest(proot: File, command: String, failureMessage: String) {
++    private suspend fun verifyGuest(proot: File, command: String, failureMessage: String): String {
+         val verify = process(
+             proot = proot,
+             rootfs = rootfs,
+@@ -1773,15 +1490,20 @@
+             environment = emptyMap(),
+             guestCommand = listOf("/usr/bin/env", "bash", "-lc", command),
+         )
+-        withTimeout(60_000L) {
+-            while (verify.isAlive) delay(50)
++        val outputFile = (verify as? NativeSpawnProcess)?.outputFile
++        try {
++            withTimeout(60_000L) {
++                while (verify.isAlive) delay(50)
++            }
++            val exit = verify.waitFor()
++            val output = outputFile?.let(::readProcessOutputSafely).orEmpty().trim()
++            check(exit == 0) { actionableProcessError(output, failureMessage) }
++            return output
++        } finally {
++            if (verify.isAlive) verify.destroyForcibly()
++            runCatching { verify.outputStream.close() }
++            outputFile?.delete()
+         }
+-        val exit = verify.waitFor()
+-        val output = (verify as? NativeSpawnProcess)?.outputFile
+-            ?.let(::readProcessOutputSafely)
+-            .orEmpty()
+-            .trim()
+-        check(exit == 0) { actionableProcessError(output, failureMessage) }
+     }
+ 
+     /**
+@@ -1871,6 +1593,9 @@
+         pseudoTerminal: Boolean = false,
+         ptyRows: Int = 40,
+         ptyColumns: Int = 120,
++        fakeRoot: Boolean = true,
++        extraBinds: List<Pair<File, String>> = emptyList(),
++        prepareAgentWorkspace: Boolean = true,
+     ): Process {
+         check(ensureRootfsCompatibilityLinks()) { "Core runtime has an invalid Linux filesystem layout" }
+         require(
+@@ -1879,15 +1604,17 @@
+         ) { "Invalid project workspace path" }
+         workspace.mkdirs()
+         File(rootfs, guestWorkspacePath.removePrefix("/")).mkdirs()
+-        // Self-heal devices whose Android tools were installed by an older app
+-        // version before the global AAPT2 override was persisted.
+-        writeAndroidGradleConfiguration(rootfs)
+-        ensureWorkspaceTrust(guestWorkspacePath)
++        if (prepareAgentWorkspace) {
++            // Self-heal devices whose Android tools were installed by an older app
++            // version before the global AAPT2 override was persisted.
++            writeAndroidGradleConfiguration(rootfs)
++            ensureWorkspaceTrust(guestWorkspacePath)
++        }
+         val bridge = File(context.filesDir, "runtime-bridge").apply { mkdirs() }
+         val args = buildList {
+             add(proot.absolutePath)
+             if (emulateHardLinks) add("--link2symlink")
+-            add("-0")
++            if (fakeRoot) add("-0")
+             add("-r")
+             add(rootfs.absolutePath)
+             add("-b")
+@@ -1909,6 +1636,10 @@
+             add("${workspace.absolutePath}:$guestWorkspacePath")
+             add("-b")
+             add("${bridge.absolutePath}:/pocket-bridge")
++            for ((source, target) in extraBinds) {
++                add("-b")
++                add("${source.absolutePath}:$target")
++            }
+             add("-w")
+             add(guestWorkspacePath)
+             addAll(guestCommand)
+@@ -2031,6 +1762,7 @@
+         put("Read")
+         put("Glob")
+         put("Grep")
++        put("WebSearch")
+     }
+ 
+     private fun writeResolver() {
+@@ -2181,14 +1913,18 @@
+         destination: File,
+         expectedChecksum: String,
+         algorithm: String = "SHA-256",
++        expectedBytes: Long? = null,
+         onBytes: suspend (downloaded: Long, total: Long) -> Unit,
+     ) {
+         destination.parentFile?.mkdirs()
+-        if (destination.isFile && digest(destination, algorithm).equals(expectedChecksum, ignoreCase = true)) {
++        val temporary = File(destination.parentFile, "${destination.name}.part")
++        val alreadyDownloaded = reuseVerifiedDownload(destination, temporary, expectedBytes) { file ->
++            digest(file, algorithm).equals(expectedChecksum, ignoreCase = true)
++        }
++        if (alreadyDownloaded) {
+             onBytes(destination.length(), destination.length())
+             return
+         }
+-        val temporary = File(destination.parentFile, "${destination.name}.part")
+         var existing = temporary.takeIf(File::isFile)?.length() ?: 0L
+         val connection = URL(url).openConnection() as HttpURLConnection
+         connection.connectTimeout = 20_000
+@@ -2249,102 +1985,15 @@
+ 
+     private fun File.readTextOrNull(): String? = runCatching { readText().trim() }.getOrNull()
+ 
+-
+-    data class FetchMavenArtifactsResult(
+-        val downloaded: List<String>,
+-        val failed: List<String>,
+-        val messages: List<String>,
+-    )
+-
+-    /**
+-     * Downloads Maven coordinates (group:artifact:version) into the on-device local mirror
+-     * at root/maven/localMvnRepository. Used by Build Issues → Fix for missing local artifacts.
+-     * Does not modify the user's project build files.
+-     */
+-    suspend fun fetchMavenArtifactsIntoLocalMirror(
+-        coordinates: List<String>,
+-        onProgress: suspend (String) -> Unit = {},
+-    ): FetchMavenArtifactsResult {
+-        val mirror = File(rootfs, "root/maven/localMvnRepository")
+-        mirror.mkdirs()
+-        val downloaded = mutableListOf<String>()
+-        val failed = mutableListOf<String>()
+-        val messages = mutableListOf<String>()
+-        val bases = listOf(
+-            "https://repo1.maven.org/maven2",
+-            "https://dl.google.com/dl/android/maven2",
+-            "https://maven.google.com",
+-        )
+-        for (coord in coordinates.distinct()) {
+-            val parts = coord.split(':')
+-            if (parts.size < 3) {
+-                failed += coord
+-                messages += "Invalid coordinate: $coord"
+-                continue
+-            }
+-            val (group, artifact, version) = parts
+-            val groupPath = group.replace('.', '/')
+-            val relativeDir = "$groupPath/$artifact/$version"
+-            val destDir = File(mirror, relativeDir)
+-            destDir.mkdirs()
+-            onProgress("Fetching $coord…")
+-            var ok = false
+-            var lastErr: String? = null
+-            for (ext in listOf("jar", "aar")) {
+-                val fileName = "$artifact-$version.$ext"
+-                val dest = File(destDir, fileName)
+-                if (dest.isFile && dest.length() > 0L) {
+-                    ok = true
+-                    messages += "Already present: $fileName"
+-                    break
+-                }
+-                for (base in bases) {
+-                    val url = "$base/$relativeDir/$fileName"
+-                    try {
+-                        downloadFileNoChecksum(url, dest) { _, _ -> }
+-                        if (dest.isFile && dest.length() > 0L) {
+-                            ok = true
+-                            messages += "Downloaded $fileName from $base"
+-                            break
+-                        }
+-                    } catch (e: Throwable) {
+-                        lastErr = e.message
+-                        dest.delete()
+-                    }
+-                }
+-                if (ok) break
+-            }
+-            // Always try pom (metadata) — helpful for Gradle
+-            val pomName = "$artifact-$version.pom"
+-            val pomDest = File(destDir, pomName)
+-            if (!pomDest.isFile) {
+-                for (base in bases) {
+-                    val url = "$base/$relativeDir/$pomName"
+-                    try {
+-                        downloadFileNoChecksum(url, pomDest) { _, _ -> }
+-                        if (pomDest.isFile && pomDest.length() > 0L) {
+-                            messages += "Downloaded $pomName"
+-                            break
+-                        }
+-                    } catch (_: Throwable) {
+-                        pomDest.delete()
+-                    }
+-                }
+-            }
+-            if (ok) downloaded += coord else {
+-                failed += coord
+-                messages += "Failed $coord: ${lastErr ?: "not found on known repositories"}"
+-            }
+-        }
+-        return FetchMavenArtifactsResult(downloaded, failed, messages)
+-    }
+-
+     companion object {
+         const val AGY_GUEST_PATH = "/root/.local/bin/agy"
+         const val GITHUB_CLI_GUEST_PATH = "/root/.local/bin/gh"
+-        private const val AGY_VERSION = "1.1.27"
+-        private const val AGY_RELEASE_URL = "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.1.27-5211191891591168/linux-arm/cli_linux_arm64.tar.gz"
+-        private const val AGY_RELEASE_SHA512 = "ed45f6930785aa4b42f14e07ace1c9d91a94fb76e760f54acbd7d3d3951e1f957fd456a0dae2a3124dd9a3b689bf7afb7c9303a3e4ba95037fc10063424d9bf9"
++        internal const val AGY_MINIMUM_VERSION = "1.5.20"
++        private const val AGY_RELEASE_URL = "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.20-6722198040346624/linux-arm/cli_linux_arm64.tar.gz"
++        private const val AGY_RELEASE_SHA512 = "03b1ead36217ab57eb10ab7ddeb2957133da12011b8b579786419a35c51a94757a66240af2cbd0e6de20a29020f9c8447d46baf8e812330f3f351e247f3755df"
++        private const val AGY_RELEASE_BYTES = 94_461_381L
++        private val AGY_VERSION_PATTERN = Regex("[0-9]+[.][0-9]+[.][0-9]+")
++        private val agyInstallMutex = Mutex()
+         private const val GITHUB_CLI_VERSION = "2.100.0"
+         private const val GITHUB_CLI_RELEASE_URL = "https://github.com/cli/cli/releases/download/v2.100.0/gh_2.100.0_linux_arm64.tar.gz"
+         private const val GITHUB_CLI_RELEASE_SHA256 = "ea4e7a581a32ccad6cc7923cb1576ac5859ba4b9a16ab22eb8f8a96e78e2e961"
+@@ -2360,7 +2009,6 @@
+         private const val LEGACY_CORE_TOOLS_VERSION = "core-bundle-2026.09.4"
+         private const val SYSTEM_UPGRADE_VERSION = "ubuntu-maintenance-v1"
+         private const val ANDROID_TOOLS_VERSION = "sdk36-build-tools35-gradle8.14.3-maven-2026.09"
+-        private const val CMDLINE_TOOLS_URL = "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip"
+         private const val ANDROID_ASSET_BASE = "https://appdevforall.org/dev-assets/debug"
+         private const val ANDROID_SDK_URL = "$ANDROID_ASSET_BASE/android-sdk-arm64-v8a.zip"
+         private const val ANDROID_SDK_SHA256 = "bfe5bc940a7ede14735817a40962256666ce4152b9f3135f34a4ab9bccb87c3f"
+@@ -2418,12 +2066,6 @@
+             sha256 = "88e6a23ba74e1cd74a2c923b7e0d6bd78ba4b7e5f8a9b649f12bf4ffe158cce5",
+             compressedBytes = 27_752_194L,
+         )
+-        private val AGY_BUNDLE = RuntimeBundle(
+-            label = "Antigravity CLI",
+-            fileName = "pocketdev-agy-arm64-2026.09.1.tar.zst",
+-            sha256 = "a659ab9188956fc4721ca86fb21b5118e0e489f47a5e02ae6b4f2fb423659d78",
+-            compressedBytes = 41_870_025L,
+-        )
+         private const val MAX_TERMINAL_LINE = 500
+         private const val MAX_COLLECTED_OUTPUT = 24_000
+         private const val MAX_PROCESS_OUTPUT_BYTES = 256 * 1024

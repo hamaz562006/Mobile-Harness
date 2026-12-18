@@ -25,10 +25,15 @@ fun ProviderKind.titleRes(): Int = when (this) {
     ProviderKind.DEEPSEEK -> R.string.provider_title_deepseek
     ProviderKind.KIMI -> R.string.provider_title_kimi
     ProviderKind.OPENCODE_ZEN -> R.string.provider_title_opencode
+    ProviderKind.OPENCODE_GO -> R.string.provider_title_opencode_go
     ProviderKind.NVIDIA_NIM -> R.string.provider_title_nvidia
+    // [FORK-START: fork-providers]
     ProviderKind.FREE_MODELS -> R.string.provider_title_free_models
+    // [FORK-END: fork-providers]
     ProviderKind.CUSTOM -> R.string.provider_title_custom
+    // [FORK-START: fork-providers]
     ProviderKind.NINE_ROUTER -> R.string.provider_title_nine_router
+    // [FORK-END: fork-providers]
 }
 
 @StringRes
@@ -39,9 +44,12 @@ fun ProviderKind.subtitleRes(): Int = when (this) {
     ProviderKind.DEEPSEEK -> R.string.provider_subtitle_deepseek
     ProviderKind.KIMI, ProviderKind.CUSTOM -> R.string.provider_subtitle_anthropic_compatible
     ProviderKind.OPENCODE_ZEN -> R.string.provider_subtitle_opencode
+    ProviderKind.OPENCODE_GO -> R.string.provider_subtitle_opencode_go
     ProviderKind.NVIDIA_NIM -> R.string.provider_subtitle_nvidia
+    // [FORK-START: fork-providers]
     ProviderKind.FREE_MODELS -> R.string.provider_subtitle_free_models
     ProviderKind.NINE_ROUTER -> R.string.provider_subtitle_nine_router
+    // [FORK-END: fork-providers]
 }
 
 @StringRes

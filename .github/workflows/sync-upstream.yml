@@ -1,0 +1,65 @@
+name: Check Upstream Updates
+
+on:
+  schedule:
+    - cron: "0 6 * * 1" # Weekly on Monday 06:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  check-upstream:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout fork
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Configure git & merge=ours driver
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config merge.ours.driver true
+          git remote add upstream https://github.com/techjarves/Mobile-Harness.git
+          git fetch upstream main --tags
+
+      - name: Check if upstream has new commits
+        id: check
+        run: |
+          LATEST_UP=$(git rev-parse upstream/main)
+          if git merge-base --is-ancestor "$LATEST_UP" HEAD; then
+            echo "has_updates=false" >> "$GITHUB_OUTPUT"
+            echo "Fork is already up to date with upstream ($LATEST_UP)."
+          else
+            echo "has_updates=true" >> "$GITHUB_OUTPUT"
+            echo "upstream_sha=${LATEST_UP:0:7}" >> "$GITHUB_OUTPUT"
+            echo "Upstream has new commits: $LATEST_UP"
+          fi
+
+      - name: Attempt clean merge branch and report
+        if: steps.check.outputs.has_updates == 'true'
+        run: |
+          BRANCH="sync/upstream-${{ steps.check.outputs.upstream_sha }}"
+          git checkout -b "$BRANCH"
+          set +e
+          git merge --no-commit --no-ff upstream/main
+          RC=$?
+          set -e
+          for loc in values-ar values-es values-hi values-ru values-zh; do
+            rm -rf "app/src/main/res/$loc"
+          done
+          if [ "$RC" -eq 0 ]; then
+            python3 scripts/verify-fork-hooks.py
+            git add -A
+            git commit -m "chore: sync upstream (${{ steps.check.outputs.upstream_sha }})"
+            git push -u origin "$BRANCH"
+            gh pr create --title "Sync upstream (${{ steps.check.outputs.upstream_sha }})" --body "Automated merge from techjarves/Mobile-Harness with fork hooks verified." || true
+          else
+            echo "::warning::Manual conflict resolution needed on branch $BRANCH. Run ./scripts/sync-upstream.sh locally."
+            git diff --name-only --diff-filter=U
+          fi
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

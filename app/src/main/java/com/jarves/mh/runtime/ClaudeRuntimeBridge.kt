@@ -17,6 +17,7 @@ import com.jarves.mh.model.RuntimeEvent
 import com.jarves.mh.model.ToolRequest
 import java.io.File
 import java.io.RandomAccessFile
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
@@ -35,21 +36,57 @@ import org.json.JSONObject
 import org.json.JSONArray
 
 internal object ProviderRuntimeErrorDetector {
+    private const val REJECTED_KEY = "The provider rejected the saved API key."
+    private const val USER_NOT_FOUND = "User not found. Check the API key and provider account."
+    private val fatalStatuses = setOf(401, 403, 429)
+
+    /**
+     * Returns a user-facing reason when [line] reports a fatal provider error, or null otherwise.
+     *
+     * In stream-json mode, only events that describe an API failure are inspected. Tool results
+     * (`"type":"user"`), regular assistant output and stream deltas carry arbitrary file contents
+     * or command output, so matching keywords there would kill healthy sessions (issue #110).
+     */
     fun detect(line: String): String? {
-        val json = runCatching { JSONObject(line) }.getOrNull()
-        val combined = buildString {
-            append(line)
-            json?.let {
-                append(' ')
-                append(it.optString("error"))
-                append(' ')
-                append(it.optString("message"))
-                append(' ')
-                append(it.optString("result"))
+        val json = runCatching { JSONObject(line) }.getOrNull() ?: return classify(line)
+        return when (json.optString("type")) {
+            "system" -> {
+                if (json.optString("subtype") != "api_retry") return null
+                val reason = classify(json.optString("error"))
+                when {
+                    reason != null -> reason
+                    json.optInt("error_status") in fatalStatuses -> REJECTED_KEY
+                    else -> null
+                }
             }
-        }.lowercase()
+            "result" -> {
+                if (!json.optBoolean("is_error")) return null
+                classify(listOf(json.optString("error"), json.optString("result")).joinToString(" "))
+            }
+            "assistant" -> {
+                // Claude Code marks synthetic API-error messages with a top-level "error" field.
+                val error = json.optString("error")
+                if (error.isBlank()) return null
+                classify("$error ${assistantText(json)}")
+            }
+            else -> null
+        }
+    }
+
+    private fun assistantText(json: JSONObject): String {
+        val content = json.optJSONObject("message")?.optJSONArray("content") ?: return ""
+        return buildString {
+            for (index in 0 until content.length()) {
+                val block = content.optJSONObject(index) ?: continue
+                if (block.optString("type") == "text") append(block.optString("text")).append(' ')
+            }
+        }
+    }
+
+    private fun classify(text: String): String? {
+        val combined = text.lowercase()
         return when {
-            "user not found" in combined -> "User not found. Check the API key and provider account."
+            "user not found" in combined -> USER_NOT_FOUND
             "authentication_failed" in combined ||
                 "authentication failed" in combined ||
                 "invalid api key" in combined ||
@@ -59,8 +96,7 @@ internal object ProviderRuntimeErrorDetector {
                 "expired" in combined ||
                 "quota" in combined ||
                 "rate limit" in combined ||
-                (json?.optString("subtype") == "api_retry" && json.optInt("error_status") in listOf(401, 403, 429)) ->
-                "The provider rejected the saved API key."
+                "rate_limit" in combined -> REJECTED_KEY
             else -> null
         }
     }
@@ -69,18 +105,20 @@ internal object ProviderRuntimeErrorDetector {
 class ClaudeRuntimeBridge(
     private val context: Context,
     private val secretFor: (ProviderProfile) -> String?,
-    private val changeControl: SharedChangeControl,
+    // [FORK-START: shared-control-fallback]
+    private val changeControl: SharedChangeControl = SharedChangeControl(context),
     private val fallbackPolicy: () -> com.jarves.mh.model.FallbackPolicy = { com.jarves.mh.model.FallbackPolicy() },
     private val resolveFallbackUpstream: (com.jarves.mh.model.FallbackTarget) -> FallbackUpstream? = { null },
+    // [FORK-END: shared-control-fallback]
 ) : RuntimeBridge {
     private val installer = RuntimeInstaller(context)
-    private val checkpoints = changeControl.checkpoints
     private val eventBus = MutableSharedFlow<RuntimeEvent>(extraBufferCapacity = 64)
     override val events: Flow<RuntimeEvent> = eventBus
     private val pending = ConcurrentHashMap<String, PendingPermission>()
     private val toolNames = ConcurrentHashMap<String, String>()
     private val seenToolCalls = ConcurrentHashMap.newKeySet<String>()
     private val finishedSessions = ConcurrentHashMap.newKeySet<String>()
+    private val projectRoots = ConcurrentHashMap<String, String>()
     @Volatile private var activeProcess: Process? = null
     @Volatile private var activeSessionId: String? = null
     @Volatile private var userStopRequested: Boolean = false
@@ -95,7 +133,7 @@ class ClaudeRuntimeBridge(
     private var lastThinkingUpdateAt = 0L
     private var currentThinkingBlockId = 0L
 
-    override suspend fun startSession(projectId: String, projectSlug: String, projectKind: ProjectKind, prompt: String, conversationHistory: List<ChatMessage>, provider: ProviderProfile): String = withContext(Dispatchers.IO + NonCancellable) {
+    override suspend fun startSession(projectId: String, projectSlug: String, projectKind: ProjectKind, prompt: String, conversationHistory: List<ChatMessage>, provider: ProviderProfile, selectedSkill: String?): String = withContext(Dispatchers.IO + NonCancellable) {
         val sessionId = UUID.randomUUID().toString()
         finishedSessions.remove(sessionId)
         activeSessionId = sessionId
@@ -124,6 +162,7 @@ class ClaudeRuntimeBridge(
             return@withContext sessionId
         }
 
+        var skillSession: AgentSkillSession? = null
         var formatGateway: LocalFormatGateway? = null
         var openRouterGateway: OpenRouterRoutingGateway? = null
         runCatching {
@@ -144,13 +183,14 @@ class ClaudeRuntimeBridge(
             // messages into the conversation.
             val installed = installer.installedRuntime()
             installer.ensureSettingsAndHooks()
-            val workspace = checkpoints.ensureWorkspace(projectId)
-            checkpoints.createCheckpoint(projectId, workspace)
-            val before = checkpoints.snapshot(workspace)
+            val workspace = ensureWorkspace(projectId)
+            createCheckpoint(projectId, workspace)
+            val before = snapshot(workspace)
             formatGateway = if (provider.kind.protocol in setOf(
                     com.jarves.mh.model.ProviderProtocol.OPENAI_CHAT,
                     com.jarves.mh.model.ProviderProtocol.OPENAI_RESPONSES,
-                )) {
+                )) run {
+                    // [FORK-START: fallback-gateway]
                     val policy = fallbackPolicy()
                     val (on, chain) = FallbackChain.build(provider, policy, resolveFallbackUpstream)
                     LocalFormatGateway(
@@ -160,6 +200,7 @@ class ClaudeRuntimeBridge(
                         fallbackRetries = policy.retries,
                         fallbackChain = chain,
                     ).start()
+                    // [FORK-END: fallback-gateway]
                 } else null
             openRouterGateway = if (
                 provider.kind == ProviderKind.LLM_ROUTER && provider.openRouterProviders.isNotEmpty()
@@ -174,7 +215,10 @@ class ClaudeRuntimeBridge(
 
             // Build a context-aware prompt that includes conversation history
             val guestWorkspacePath = "/workspace/$projectSlug"
-            val contextPrompt = buildContextPrompt(prompt, conversationHistory, guestWorkspacePath, projectKind)
+            skillSession = AgentSkillSession.prepare(context, installed, com.jarves.mh.model.AgentKind.CLAUDE_CODE,
+                projectId, workspace, guestWorkspacePath, selectedSkill)
+            val request = skillSession?.prompt(prompt, selectedSkill) ?: prompt
+            val contextPrompt = buildContextPrompt(request, conversationHistory, guestWorkspacePath, projectKind)
 
             val command = buildList {
                 add(launch.executable)
@@ -190,6 +234,7 @@ class ClaudeRuntimeBridge(
                 add(launch.environment["ANTHROPIC_MODEL"] ?: provider.model)
                 add("--max-turns")
                 add("25")
+                addAll(skillSession?.arguments.orEmpty())
             }
             Log.d("ClaudeBridge", "Launching command: $command")
             val process = installer.process(
@@ -199,6 +244,7 @@ class ClaudeRuntimeBridge(
                 launch.environment,
                 command,
                 guestWorkspacePath = guestWorkspacePath,
+                extraBinds = skillSession?.binds.orEmpty(),
             )
             activeProcess = process
             if (userStopRequested) process.destroy()
@@ -255,14 +301,14 @@ class ClaudeRuntimeBridge(
                     permission.response.writeText("deny")
                     pending.remove(permission.request.approvalId)
                 }
-                val changed = checkpoints.changedFiles(workspace, before)
+                val changed = changedFiles(workspace, before)
                 if (changed.isNotEmpty()) {
                     Log.d("ClaudeBridge", "Changed files: $changed")
-                    checkpoints.saveChangedPaths(projectId, changed)
-                    val details = changeControl.loadPendingChanges(projectId)
+                    saveChangedPaths(projectId, changed)
+                    val details = loadPendingChanges(projectId)
                     eventBus.emit(RuntimeEvent.FilesChanged(sessionId, details))
-                } else if (!File(checkpoints.checkpointDir(projectId), "changes.json").isFile) {
-                    changeControl.acceptLastChanges(projectId)
+                } else if (!File(checkpointDir(projectId), "changes.json").isFile) {
+                    acceptLastChanges(projectId)
                 }
                 if (exit == 0) {
                     emitCompletedOnce(sessionId)
@@ -290,6 +336,7 @@ class ClaudeRuntimeBridge(
                 )
             }
         }
+        skillSession?.close()
         formatGateway?.close()
         openRouterGateway?.close()
         activeProcess = null
@@ -379,21 +426,74 @@ class ClaudeRuntimeBridge(
         activeSessionId?.let { stopSession(it) }
     }
 
-    override suspend fun undoLastChanges(projectId: String): Boolean =
-        changeControl.undoLastChanges(projectId)
+    override suspend fun undoLastChanges(projectId: String): Boolean = withContext(Dispatchers.IO) {
+        val checkpoint = checkpointDir(projectId)
+        val backup = File(checkpoint, "project")
+        val manifest = File(checkpoint, "changes.json")
+        if (!backup.isDirectory || !manifest.isFile) return@withContext false
+        val workspace = ensureWorkspace(projectId)
+        val paths = runCatching {
+            val array = JSONArray(manifest.readText())
+            (0 until array.length()).map(array::getString)
+        }.getOrElse { return@withContext false }.filterNot(::isInternalRuntimePath)
 
-    override suspend fun acceptLastChanges(projectId: String) =
-        changeControl.acceptLastChanges(projectId)
+        paths.forEach { path ->
+            val target = safeWorkspaceFile(workspace, path)
+            val original = safeWorkspaceFile(backup, path)
+            if (original.isFile) {
+                target.parentFile?.mkdirs()
+                original.copyTo(target, overwrite = true)
+            } else if (target.isFile) {
+                target.delete()
+            }
+        }
+        checkpoint.deleteRecursively()
+        true
+    }
 
-    override suspend fun loadPendingChanges(projectId: String): List<ChangeItem> =
-        changeControl.loadPendingChanges(projectId)
+    override suspend fun acceptLastChanges(projectId: String) {
+        withContext(Dispatchers.IO) {
+            checkpointDir(projectId).deleteRecursively()
+        }
+    }
 
-    override suspend fun undoFileChange(projectId: String, path: String): Boolean =
-        changeControl.undoFileChange(projectId, path)
+    override suspend fun loadPendingChanges(projectId: String): List<ChangeItem> = withContext(Dispatchers.IO) {
+        val workspace = ensureWorkspace(projectId)
+        val paths = readChangedPaths(projectId).filterNot(::isInternalRuntimePath)
+        if (paths.isEmpty()) emptyList() else buildChangeDetails(projectId, workspace, paths)
+    }
 
-    override suspend fun acceptFileChange(projectId: String, path: String): Boolean =
-        changeControl.acceptFileChange(projectId, path)
+    override suspend fun undoFileChange(projectId: String, path: String): Boolean = withContext(Dispatchers.IO) {
+        if (isInternalRuntimePath(path) || path !in readChangedPaths(projectId)) return@withContext false
+        val workspace = ensureWorkspace(projectId)
+        val backup = File(checkpointDir(projectId), "project")
+        val target = safeWorkspaceFile(workspace, path)
+        val original = safeWorkspaceFile(backup, path)
+        if (original.isFile) {
+            target.parentFile?.mkdirs()
+            original.copyTo(target, overwrite = true)
+        } else if (target.isFile) {
+            target.delete()
+        }
+        removeChangedPath(projectId, path)
+        true
+    }
 
+    override suspend fun acceptFileChange(projectId: String, path: String): Boolean = withContext(Dispatchers.IO) {
+        if (isInternalRuntimePath(path) || path !in readChangedPaths(projectId)) return@withContext false
+        val workspace = ensureWorkspace(projectId)
+        val backup = File(checkpointDir(projectId), "project")
+        val current = safeWorkspaceFile(workspace, path)
+        val baseline = safeWorkspaceFile(backup, path)
+        if (current.isFile) {
+            baseline.parentFile?.mkdirs()
+            current.copyTo(baseline, overwrite = true)
+        } else if (baseline.isFile) {
+            baseline.delete()
+        }
+        removeChangedPath(projectId, path)
+        true
+    }
 
     private suspend fun watchPermissionRequests(sessionId: String) {
         val bridge = File(context.filesDir, "runtime-bridge")
@@ -475,6 +575,8 @@ class ClaudeRuntimeBridge(
             "content_block_stop" -> {
                 if (streamedThinking.isNotBlank()) {
                     emitReasoningSummary(sessionId, streamedThinking.toString(), force = true, isFinal = true)
+                    // Otherwise every later block stop re-sent the same final thinking.
+                    streamedThinking.clear()
                 }
             }
             "assistant" -> {
@@ -548,7 +650,8 @@ class ClaudeRuntimeBridge(
         startsNewBlock: Boolean = false,
         isFinal: Boolean = false,
     ) {
-        val summary = sanitizeForDisplay(text).trim().take(2_000)
+        // Keep the newest thinking: with take() the text stopped changing after 2,000 characters (#88).
+        val summary = sanitizeForDisplay(text).trim().let { if (it.length > 2_000) "…" + it.takeLast(1_999) else it }
         if (summary.isBlank() && !startsNewBlock) return
         val now = android.os.SystemClock.elapsedRealtime()
         if (startsNewBlock || isFinal || force || now - lastThinkingUpdateAt >= 150) {
@@ -692,9 +795,256 @@ class ClaudeRuntimeBridge(
         return sb.toString()
     }
 
+    private fun ensureWorkspace(projectId: String): File {
+        val base = File(context.filesDir, "workspaces/$projectId").apply { mkdirs() }.canonicalFile
+        val rootPath = projectRoots[projectId].orEmpty()
+        if (rootPath.isBlank()) return base
+        val selected = File(base, rootPath).canonicalFile
+        require(selected.toPath().startsWith(base.toPath())) { "Unsafe project root" }
+        return selected.apply { mkdirs() }
+    }
 
     fun configureProjectRoot(projectId: String, rootPath: String) {
-        changeControl.configureProjectRoot(projectId, rootPath)
+        val normalized = rootPath.trim().trim('/')
+        require(normalized.isBlank() || (!normalized.contains("..") && !normalized.startsWith('/'))) {
+            "Unsafe project root"
+        }
+        val previous = projectRoots.put(projectId, normalized).orEmpty()
+        if (previous != normalized) checkpointDir(projectId).deleteRecursively()
+    }
+
+    private fun checkpointDir(projectId: String) = File(context.filesDir, "checkpoints/$projectId/latest")
+
+    private fun createCheckpoint(projectId: String, workspace: File) {
+        val checkpoint = checkpointDir(projectId)
+        // Keep the original baseline until every pending file is accepted or undone.
+        if (File(checkpoint, "project").isDirectory && File(checkpoint, "changes.json").isFile) return
+        checkpoint.deleteRecursively()
+        val backup = File(checkpoint, "project").apply { mkdirs() }
+        val workspacePath = workspace.canonicalFile.toPath()
+        workspace.walkTopDown()
+            .onEnter { directory ->
+                val relative = if (directory == workspace) "" else directory.relativeTo(workspace).invariantSeparatorsPath
+                directory == workspace || (!isInternalRuntimePath(relative) &&
+                    !java.nio.file.Files.isSymbolicLink(directory.toPath()) &&
+                        runCatching { directory.canonicalFile.toPath().startsWith(workspacePath) }.getOrDefault(false)
+                    )
+            }
+            .filter {
+                it.isFile &&
+                    !isInternalRuntimePath(it.relativeTo(workspace).invariantSeparatorsPath) &&
+                    !java.nio.file.Files.isSymbolicLink(it.toPath())
+            }
+            .forEach { source ->
+                val relative = source.relativeTo(workspace).invariantSeparatorsPath
+                val destination = safeWorkspaceFile(backup, relative)
+                destination.parentFile?.mkdirs()
+                source.copyTo(destination, overwrite = true)
+            }
+    }
+
+    private fun saveChangedPaths(projectId: String, paths: List<String>) {
+        val manifest = File(checkpointDir(projectId), "changes.json")
+        manifest.parentFile?.mkdirs()
+        val merged = (readChangedPaths(projectId) + paths)
+            .filterNot(::isInternalRuntimePath)
+            .distinct()
+            .sorted()
+        manifest.writeText(JSONArray(merged).toString())
+    }
+
+    private fun readChangedPaths(projectId: String): List<String> {
+        val manifest = File(checkpointDir(projectId), "changes.json")
+        if (!manifest.isFile) return emptyList()
+        return runCatching {
+            val array = JSONArray(manifest.readText())
+            (0 until array.length()).map(array::getString)
+        }.getOrDefault(emptyList())
+    }
+
+    private fun removeChangedPath(projectId: String, path: String) {
+        val remaining = readChangedPaths(projectId).filterNot { it == path }
+        if (remaining.isEmpty()) {
+            checkpointDir(projectId).deleteRecursively()
+        } else {
+            File(checkpointDir(projectId), "changes.json").writeText(JSONArray(remaining).toString())
+        }
+    }
+
+    private fun buildChangeDetails(projectId: String, workspace: File, paths: List<String>): List<ChangeItem> {
+        val backup = File(checkpointDir(projectId), "project")
+        return paths.map { path ->
+            val beforeFile = safeWorkspaceFile(backup, path).takeIf(File::isFile)
+            val afterFile = safeWorkspaceFile(workspace, path).takeIf(File::isFile)
+            if (listOfNotNull(beforeFile, afterFile).any { it.length() > MAX_DIFF_FILE_BYTES }) {
+                return@map ChangeItem(
+                    path = path,
+                    additions = 0,
+                    deletions = 0,
+                    diffLines = listOf(
+                        DiffLine(
+                            DiffLineType.INFO,
+                            AppStrings.get(context, R.string.rt_diff_file_too_large),
+                        ),
+                    ),
+                )
+            }
+            val before = beforeFile?.readBytes() ?: ByteArray(0)
+            val after = afterFile?.readBytes() ?: ByteArray(0)
+            val binary = before.any { it == 0.toByte() } || after.any { it == 0.toByte() }
+            val (additions, deletions) = lineChanges(before, after)
+            ChangeItem(
+                path = path,
+                additions = additions,
+                deletions = deletions,
+                diffLines = buildDiffLines(before, after),
+                binary = binary,
+            )
+        }
+    }
+
+    private fun buildDiffLines(beforeBytes: ByteArray, afterBytes: ByteArray): List<DiffLine> {
+        if (beforeBytes.any { it == 0.toByte() } || afterBytes.any { it == 0.toByte() }) {
+            return listOf(DiffLine(DiffLineType.INFO, AppStrings.get(context, R.string.rt_diff_binary_changed)))
+        }
+        val before = textLines(beforeBytes)
+        val after = textLines(afterBytes)
+        if (before.size > MAX_RENDERED_DIFF_LINES || after.size > MAX_RENDERED_DIFF_LINES) {
+            return listOf(
+                DiffLine(
+                    DiffLineType.INFO,
+                    AppStrings.get(context, R.string.rt_diff_too_large, before.size, after.size),
+                ),
+            )
+        }
+
+        val lcs = Array(before.size + 1) { IntArray(after.size + 1) }
+        for (oldIndex in before.lastIndex downTo 0) {
+            for (newIndex in after.lastIndex downTo 0) {
+                lcs[oldIndex][newIndex] = if (before[oldIndex] == after[newIndex]) {
+                    lcs[oldIndex + 1][newIndex + 1] + 1
+                } else {
+                    maxOf(lcs[oldIndex + 1][newIndex], lcs[oldIndex][newIndex + 1])
+                }
+            }
+        }
+
+        val result = mutableListOf<DiffLine>()
+        var oldIndex = 0
+        var newIndex = 0
+        while (oldIndex < before.size || newIndex < after.size) {
+            when {
+                oldIndex < before.size && newIndex < after.size && before[oldIndex] == after[newIndex] -> {
+                    result += DiffLine(DiffLineType.CONTEXT, before[oldIndex], oldIndex + 1, newIndex + 1)
+                    oldIndex++
+                    newIndex++
+                }
+                newIndex < after.size && (oldIndex == before.size || lcs[oldIndex][newIndex + 1] >= lcs[oldIndex + 1][newIndex]) -> {
+                    result += DiffLine(DiffLineType.ADDITION, after[newIndex], null, newIndex + 1)
+                    newIndex++
+                }
+                oldIndex < before.size -> {
+                    result += DiffLine(DiffLineType.DELETION, before[oldIndex], oldIndex + 1, null)
+                    oldIndex++
+                }
+            }
+        }
+        return collapseUnchangedLines(result)
+    }
+
+    private fun collapseUnchangedLines(lines: List<DiffLine>): List<DiffLine> {
+        val changedIndexes = lines.indices.filter { lines[it].type != DiffLineType.CONTEXT }
+        if (changedIndexes.isEmpty()) return lines
+        val visible = BooleanArray(lines.size)
+        changedIndexes.forEach { changed ->
+            for (index in maxOf(0, changed - DIFF_CONTEXT_LINES)..minOf(lines.lastIndex, changed + DIFF_CONTEXT_LINES)) {
+                visible[index] = true
+            }
+        }
+        val result = mutableListOf<DiffLine>()
+        var index = 0
+        while (index < lines.size) {
+            if (visible[index]) {
+                result += lines[index++]
+            } else {
+                val start = index
+                while (index < lines.size && !visible[index]) index++
+                result += DiffLine(DiffLineType.INFO, "… ${index - start} unchanged lines …")
+            }
+        }
+        return result
+    }
+
+    private fun lineChanges(beforeBytes: ByteArray, afterBytes: ByteArray): Pair<Int, Int> {
+        if (beforeBytes.any { it == 0.toByte() } || afterBytes.any { it == 0.toByte() }) {
+            return (if (afterBytes.isNotEmpty()) 1 else 0) to (if (beforeBytes.isNotEmpty()) 1 else 0)
+        }
+        val before = textLines(beforeBytes)
+        val after = textLines(afterBytes)
+        if (before.size > MAX_DIFF_LINES || after.size > MAX_DIFF_LINES) {
+            return maxOf(0, after.size - before.size) to maxOf(0, before.size - after.size)
+        }
+        var previous = IntArray(after.size + 1)
+        before.forEach { oldLine ->
+            val current = IntArray(after.size + 1)
+            after.forEachIndexed { index, newLine ->
+                current[index + 1] = if (oldLine == newLine) {
+                    previous[index] + 1
+                } else {
+                    maxOf(previous[index + 1], current[index])
+                }
+            }
+            previous = current
+        }
+        val common = previous[after.size]
+        return (after.size - common) to (before.size - common)
+    }
+
+    private fun textLines(bytes: ByteArray): List<String> {
+        if (bytes.isEmpty()) return emptyList()
+        val lines = bytes.decodeToString().split('\n')
+        return if (lines.lastOrNull().isNullOrEmpty()) lines.dropLast(1) else lines
+    }
+
+    private fun safeWorkspaceFile(root: File, relative: String): File {
+        require(relative.isNotBlank() && !relative.startsWith('/')) { "Unsafe workspace path" }
+        val file = File(root, relative)
+        val rootPath = root.canonicalFile.toPath()
+        val parentPath = (file.parentFile ?: root).canonicalFile.toPath()
+        require(parentPath.startsWith(rootPath)) { "Workspace path escapes project" }
+        return file
+    }
+
+    private fun snapshot(root: File): Map<String, String> = root.walkTopDown()
+        .onEnter { directory ->
+            directory == root || !isInternalRuntimePath(directory.relativeTo(root).invariantSeparatorsPath)
+        }
+        .filter { it.isFile && !isInternalRuntimePath(it.relativeTo(root).invariantSeparatorsPath) }
+        .associate { it.relativeTo(root).path to digest(it) }
+
+    private fun changedFiles(root: File, before: Map<String, String>): List<String> {
+        val after = snapshot(root)
+        return (before.keys + after.keys).distinct().filter { before[it] != after[it] }.sorted()
+    }
+
+    private fun isInternalRuntimePath(path: String): Boolean {
+        val normalized = path.replace('\\', '/')
+        return normalized == ".claude.json" || IGNORED_DIRECTORY_NAMES.any { directory ->
+            normalized == directory || normalized.startsWith("$directory/") || normalized.contains("/$directory/")
+        }
+    }
+
+    private fun digest(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     private fun classifyRisk(tool: String, command: String?): RiskLevel {

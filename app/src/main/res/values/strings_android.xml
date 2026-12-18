@@ -114,6 +114,8 @@
         <item quantity="one">%1$d attachment</item>
         <item quantity="other">%1$d attachments</item>
     </plurals>
+
+    <!-- [FORK-START: fork-strings] -->
     <string name="an_health_fix_busy">Another tools install is already running. See the Fix log.</string>
     <string name="an_health_fix_finished_check_log">Tools install finished. Check Health and the Fix log below.</string>
     <string name="an_health_fix_failed_check_log">Tools install failed. Open the Fix log below for details.</string>
@@ -156,4 +158,5 @@
     <string name="an_release_keystore_missing">Keystore file not found</string>
     <string name="an_release_signing_saved">Release signing saved</string>
     <string name="an_release_signing_cleared">Release signing cleared</string>
+    <!-- [FORK-END: fork-strings] -->
 </resources>

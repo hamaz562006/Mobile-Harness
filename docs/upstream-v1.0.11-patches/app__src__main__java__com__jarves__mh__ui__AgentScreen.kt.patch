@@ -1,0 +1,1288 @@
+--- artifacts/file_generation/ttl=63d/intermediate/fork/Mobile-Harness-main/app/src/main/java/com/jarves/mh/ui/AgentScreen.kt	2026-12-17 22:17:07.000000000 +0000
++++ artifacts/file_generation/ttl=63d/intermediate/upstream/Mobile-Harness-main/app/src/main/java/com/jarves/mh/ui/AgentScreen.kt	2026-11-30 11:03:11.000000000 +0000
+@@ -24,7 +24,6 @@
+ import androidx.compose.foundation.layout.fillMaxWidth
+ import androidx.compose.foundation.layout.height
+ import androidx.compose.foundation.layout.imePadding
+-import androidx.compose.foundation.layout.WindowInsets
+ import androidx.compose.foundation.layout.padding
+ import androidx.compose.foundation.layout.size
+ import androidx.compose.foundation.layout.width
+@@ -62,7 +61,6 @@
+ import androidx.compose.material3.MaterialTheme
+ import androidx.compose.material3.ModalBottomSheet
+ import androidx.compose.material3.OutlinedButton
+-import androidx.compose.material3.TextButton
+ import androidx.compose.material3.OutlinedTextField
+ import androidx.compose.material3.Scaffold
+ import androidx.compose.material3.Surface
+@@ -72,14 +70,12 @@
+ import androidx.compose.material3.TopAppBarDefaults
+ import androidx.compose.material3.rememberModalBottomSheetState
+ import androidx.compose.runtime.Composable
+-import androidx.compose.runtime.LaunchedEffect
+ import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.mutableStateOf
+ import androidx.compose.runtime.remember
+ import androidx.compose.runtime.rememberCoroutineScope
+ import androidx.compose.runtime.saveable.rememberSaveable
+ import androidx.compose.runtime.setValue
+-import androidx.compose.runtime.collectAsState
+ import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.graphics.Color
+@@ -91,7 +87,9 @@
+ import androidx.compose.ui.text.font.FontFamily
+ import androidx.compose.ui.text.font.FontWeight
+ import androidx.compose.ui.text.input.KeyboardType
++import androidx.compose.ui.text.input.OffsetMapping
+ import androidx.compose.ui.text.input.PasswordVisualTransformation
++import androidx.compose.ui.text.input.TransformedText
+ import androidx.compose.ui.text.input.VisualTransformation
+ import androidx.compose.ui.text.style.TextAlign
+ import androidx.compose.ui.text.style.TextOverflow
+@@ -103,9 +101,6 @@
+ import com.jarves.mh.model.AgentKind
+ import com.jarves.mh.model.DSH_PROTOCOL_PROVIDERS
+ import com.jarves.mh.model.ProviderKind
+-import com.jarves.mh.router.NineRouterManager
+-import com.jarves.mh.router.NineRouterPhase
+-import com.jarves.mh.router.NineRouterState
+ import com.jarves.mh.model.ProviderProfile
+ import com.jarves.mh.model.defaultDshApiForProvider
+ import com.jarves.mh.model.inferredDshApiForUrl
+@@ -115,6 +110,7 @@
+ import com.jarves.mh.network.ModelDiscoveryResult
+ import com.jarves.mh.runtime.AntigravityAuthStatus
+ import com.jarves.mh.ui.theme.PocketBlue
++import com.jarves.mh.ui.theme.PocketOrange
+ import kotlinx.coroutines.launch
+ 
+ private data class KeyConnectionStatus(
+@@ -137,33 +133,64 @@
+     }
+ }
+ 
+-/** Formats Antigravity model identifiers into clean, human-friendly names. */
+-internal fun formatAntigravityModelName(id: String): String = when (id) {
+-    "gemini-3.8-flash-high" -> "Gemini 3.8 Flash (High)"
+-    "gemini-3.8-flash-medium" -> "Gemini 3.8 Flash"
+-    "gemini-3.8-flash-low" -> "Gemini 3.8 Flash (Low)"
+-    "gemini-3.6-flash-high" -> "Gemini 3.6 Flash (High)"
+-    "gemini-3.6-flash-medium" -> "Gemini 3.6 Flash"
+-    "gemini-3.6-flash-low" -> "Gemini 3.6 Flash (Low)"
+-    "gemini-3.1-pro-high" -> "Gemini 3.1 Pro (High)"
+-    "gemini-3.1-pro-low" -> "Gemini 3.1 Pro (Low)"
+-    "claude-sonnet-4-6" -> "Claude 3.7 Sonnet"
+-    "claude-opus-4-6-thinking" -> "Claude 3.7 Opus (Thinking)"
+-    "gpt-oss-120b-medium" -> "GPT-OSS 120B"
+-    else -> id.split("-").joinToString(" ") { word ->
+-        word.replaceFirstChar { if (it.isLowerCase()) it.titlecase(java.util.Locale.ROOT) else it.toString() }
++/**
++ * Formats Antigravity model identifiers into human-friendly names without a fixed table, so new
++ * families agy starts listing (for example gemini-4-argon or claude-sonnet-5-5) read correctly.
++ * "gemini-3.8-flash-high" → "Gemini 3.8 Flash (High)", "claude-opus-4-6-thinking" →
++ * "Claude Opus 4.6 (Thinking)". The medium effort is the default and is not labelled.
++ */
++internal fun formatAntigravityModelName(id: String): String {
++    val tokens = id.trim().split('-').filter(String::isNotEmpty).toMutableList()
++    if (tokens.isEmpty()) return id
++    val qualifiers = mutableListOf<String>()
++    while (tokens.size > 1) {
++        when (tokens.last().lowercase(java.util.Locale.ROOT)) {
++            "high" -> qualifiers.add(0, "High")
++            "low" -> qualifiers.add(0, "Low")
++            "minimal" -> qualifiers.add(0, "Minimal")
++            "thinking" -> qualifiers.add(0, "Thinking")
++            "medium" -> Unit
++            else -> break
++        }
++        tokens.removeAt(tokens.lastIndex)
++    }
++    val words = mutableListOf<String>()
++    for (token in tokens) {
++        val previous = words.lastOrNull()
++        // Claude-style versions are split into separate numbers: "4-6" means 4.6.
++        if (token.all(Char::isDigit) && token.length <= 2 && previous != null &&
++            previous.all { it.isDigit() } && !previous.contains('.')
++        ) {
++            words[words.lastIndex] = "$previous.$token"
++            continue
++        }
++        words += when (token.lowercase(java.util.Locale.ROOT)) {
++            "gpt" -> "GPT"
++            "oss" -> "OSS"
++            else -> if (token.any(Char::isDigit) && token.any(Char::isLetter)) {
++                token.uppercase(java.util.Locale.ROOT)
++            } else {
++                token.replaceFirstChar { if (it.isLowerCase()) it.titlecase(java.util.Locale.ROOT) else it.toString() }
++            }
++        }
+     }
++    val name = words.joinToString(" ")
++    return if (qualifiers.isEmpty()) name else "$name (${qualifiers.joinToString(", ")})"
+ }
+ 
+ /** Returns tier classification badges for Antigravity models. */
+ @Composable
+-internal fun formatAntigravityModelTier(id: String): String = when {
+-    id.contains("3.8") -> stringResource(R.string.agent_recommended)
+-    id.contains("3.6") -> stringResource(R.string.st_tier_stable)
+-    id.contains("3.1-pro") -> stringResource(R.string.st_tier_pro_reasoning)
+-    id.contains("claude") -> "Anthropic"
+-    id.contains("gpt") -> stringResource(R.string.st_tier_open_source)
+-    else -> ""
++internal fun formatAntigravityModelTier(id: String): String {
++    val geminiMajor = Regex("gemini-(\\d+)").find(id)?.groupValues?.get(1)?.toIntOrNull()
++    return when {
++        id.contains("claude") -> "Anthropic"
++        id.contains("gpt") -> stringResource(R.string.st_tier_open_source)
++        id.contains("-pro") -> stringResource(R.string.st_tier_pro_reasoning)
++        geminiMajor != null && geminiMajor >= 4 -> stringResource(R.string.agent_recommended)
++        id.contains("3.8") -> stringResource(R.string.agent_recommended)
++        id.contains("3.6") -> stringResource(R.string.st_tier_stable)
++        else -> ""
++    }
+ }
+ 
+ /**
+@@ -179,14 +206,8 @@
+ @Composable
+ fun AgentScreen(
+     state: AppUiState,
+-    configuredProviderKinds: Set<ProviderKind> = emptySet(),
+     onSaveProvider: (ProviderProfile, String) -> Unit,
+-    onStashProvider: (ProviderProfile, String) -> Unit = onSaveProvider,
+-    onLoadProviderKind: (ProviderKind) -> ProviderProfile = { kind ->
+-        ProviderProfile(kind, kind.defaultBaseUrl, kind.defaultModel)
+-    },
+     onDiscoverModels: suspend (ProviderProfile, String) -> ModelDiscoveryResult,
+-    onSaveFallbackPolicy: (com.jarves.mh.model.FallbackPolicy) -> Unit = {},
+     onValidateProvider: suspend (ProviderProfile, String, List<DiscoveredModel>) -> ConnectionValidation,
+     onPing: () -> Unit,
+     getSavedApiKey: (ProviderKind) -> String,
+@@ -194,7 +215,6 @@
+     onAddApiKey: (ProviderKind, String, String) -> List<ApiKeyInfo>,
+     onActivateApiKey: (ProviderKind, String) -> List<ApiKeyInfo>,
+     onRemoveApiKey: (ProviderKind, String) -> List<ApiKeyInfo>,
+-    onClearProviderKind: (ProviderKind) -> Unit = {},
+     onSelectAgent: (AgentKind) -> Unit = {},
+     onInstallAgent: (AgentKind) -> Unit = {},
+     onCheckAgentUpdates: () -> Unit = {},
+@@ -205,14 +225,7 @@
+     onRefreshAntigravityModels: () -> Unit = {},
+     onSetAntigravityModel: (String) -> Unit = {},
+     onSetAntigravityEffort: (String) -> Unit = {},
+-    nineRouter: NineRouterManager? = null,
+-    onNineRouterInstall: () -> Unit = {},
+-    onNineRouterInstallRuntime: () -> Unit = {},
+-    onNineRouterStart: () -> Unit = {},
+-    onNineRouterStop: () -> Unit = {},
+-    onNineRouterConnect: (((Boolean, String?) -> Unit) -> Unit) = {},
+-    onNineRouterOpenDashboard: () -> Unit = {},
+-    onNineRouterCheckUpdates: () -> Unit = {},
++    onOpenMcpServers: () -> Unit = {},
+ ) {
+     val scope = rememberCoroutineScope()
+     val context = LocalContext.current
+@@ -232,6 +245,7 @@
+     var openRouterAllowFallbacks by rememberSaveable(state.provider.openRouterAllowFallbacks) {
+         mutableStateOf(state.provider.openRouterAllowFallbacks)
+     }
++    var customHeaders by remember(state.provider.customHeaders) { mutableStateOf(state.provider.customHeaders) }
+     var apiKey by rememberSaveable(selectedKind) { mutableStateOf(getSavedApiKey(selectedKind)) }
+     var savedKeys by remember(selectedKind, state.activeApiKeyName) {
+         mutableStateOf(getSavedApiKeys(selectedKind))
+@@ -299,7 +313,8 @@
+         val effectiveKey = apiKey.trim().ifBlank { newApiKey.trim() }
+         val supportsPublicDiscovery = selectedKind == ProviderKind.LLM_ROUTER ||
+             selectedKind == ProviderKind.OPENCODE_ZEN ||
+-            selectedKind == ProviderKind.CUSTOM || selectedKind == ProviderKind.FREE_MODELS // free catalog / self-hosted may need no key
++            selectedKind == ProviderKind.OPENCODE_GO ||
++            selectedKind == ProviderKind.CUSTOM // self-hosted servers often need no key
+         if (effectiveKey.isBlank() && !supportsPublicDiscovery) {
+             status = context.getString(R.string.st_discover_need_key)
+             statusOk = false
+@@ -322,6 +337,7 @@
+                 dshApi = dshApi,
+                 openRouterProviderOrder = openRouterProviderOrder,
+                 openRouterAllowFallbacks = openRouterAllowFallbacks,
++                customHeaders = customHeaders,
+             )
+             when (val result = onDiscoverModels(profile, effectiveKey)) {
+                 is ModelDiscoveryResult.Success -> {
+@@ -357,7 +373,7 @@
+ 
+     val (dot, label, pillBg) = if (isAntigravity) {
+         when {
+-            antigravityTesting -> Triple(MaterialTheme.colorScheme.primary, stringResource(R.string.agent_status_testing), MaterialTheme.colorScheme.primary.copy(alpha = 0.13f))
++            antigravityTesting -> Triple(PocketOrange, stringResource(R.string.agent_status_testing), PocketOrange.copy(alpha = 0.13f))
+             state.antigravityAuth.status != AntigravityAuthStatus.SIGNED_IN || antigravityHelloFailed ->
+                 Triple(MaterialTheme.colorScheme.error, stringResource(R.string.agent_status_attention), MaterialTheme.colorScheme.error.copy(alpha = 0.12f))
+             else -> Triple(Color(0xFF58C9A3), stringResource(R.string.agent_status_online), Color(0xFF58C9A3).copy(alpha = 0.13f))
+@@ -366,7 +382,7 @@
+         when (state.apiPingStatus) {
+             ApiPingStatus.OK -> Triple(Color(0xFF58C9A3), stringResource(R.string.agent_status_online), Color(0xFF58C9A3).copy(alpha = 0.13f))
+             ApiPingStatus.FAILED -> Triple(MaterialTheme.colorScheme.error, stringResource(R.string.agent_status_attention), MaterialTheme.colorScheme.error.copy(alpha = 0.12f))
+-            ApiPingStatus.PINGING -> Triple(MaterialTheme.colorScheme.primary, stringResource(R.string.agent_status_testing), MaterialTheme.colorScheme.primary.copy(alpha = 0.13f))
++            ApiPingStatus.PINGING -> Triple(PocketOrange, stringResource(R.string.agent_status_testing), PocketOrange.copy(alpha = 0.13f))
+             ApiPingStatus.IDLE -> Triple(MaterialTheme.colorScheme.onSurfaceVariant, stringResource(R.string.agent_status_not_tested), MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+         }
+     }
+@@ -424,10 +440,10 @@
+                             val isSelected = state.antigravityModel == modelId
+                             Surface(
+                                 shape = RoundedCornerShape(14.dp),
+-                                color = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.10f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f),
++                                color = if (isSelected) PocketOrange.copy(alpha = 0.10f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f),
+                                 border = BorderStroke(
+                                     1.dp,
+-                                    if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
++                                    if (isSelected) PocketOrange.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                 ),
+                                 modifier = Modifier
+                                     .fillMaxWidth()
+@@ -446,20 +462,20 @@
+                                                 formatAntigravityModelName(modelId),
+                                                 fontWeight = FontWeight.SemiBold,
+                                                 fontSize = 14.sp,
+-                                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
++                                                color = if (isSelected) PocketOrange else MaterialTheme.colorScheme.onSurface,
+                                             )
+                                             val tier = formatAntigravityModelTier(modelId)
+                                             if (tier.isNotEmpty()) {
+                                                 Spacer(Modifier.width(8.dp))
+                                                 Surface(
+-                                                    color = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceVariant,
++                                                    color = if (isSelected) PocketOrange.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceVariant,
+                                                     shape = RoundedCornerShape(4.dp),
+                                                 ) {
+                                                     Text(
+                                                         tier,
+                                                         fontSize = 9.sp,
+                                                         fontWeight = FontWeight.Bold,
+-                                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
++                                                        color = if (isSelected) PocketOrange else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                         modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                                     )
+                                                 }
+@@ -506,7 +522,7 @@
+                     }
+                     IconButton(onClick = ::discoverModels, enabled = !isDiscovering) {
+                         if (isDiscovering) {
+-                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary)
++                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = PocketOrange)
+                         } else {
+                             Icon(Icons.Default.Refresh, stringResource(R.string.provider_refresh_models))
+                         }
+@@ -527,11 +543,11 @@
+                 if (status != null) {
+                     Surface(
+                         shape = RoundedCornerShape(12.dp),
+-                        color = if (statusOk) MaterialTheme.colorScheme.primary.copy(alpha = 0.09f)
++                        color = if (statusOk) PocketOrange.copy(alpha = 0.09f)
+                         else MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                         border = BorderStroke(
+                             1.dp,
+-                            if (statusOk) MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
++                            if (statusOk) PocketOrange.copy(alpha = 0.28f)
+                             else MaterialTheme.colorScheme.error.copy(alpha = 0.35f),
+                         ),
+                         modifier = Modifier.fillMaxWidth(),
+@@ -542,13 +558,13 @@
+                                 CircularProgressIndicator(
+                                     modifier = Modifier.size(15.dp),
+                                     strokeWidth = 1.6.dp,
+-                                    color = MaterialTheme.colorScheme.primary,
++                                    color = PocketOrange,
+                                 )
+                             } else {
+                                 Icon(
+                                     if (statusOk) Icons.Default.Info else Icons.Default.Warning,
+                                     contentDescription = null,
+-                                    tint = if (statusOk) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
++                                    tint = if (statusOk) PocketOrange else MaterialTheme.colorScheme.error,
+                                     modifier = Modifier.size(15.dp),
+                                 )
+                             }
+@@ -583,7 +599,7 @@
+                         contentAlignment = Alignment.Center,
+                     ) {
+                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
+-                            CircularProgressIndicator(Modifier.size(32.dp), color = MaterialTheme.colorScheme.primary, strokeWidth = 3.dp)
++                            CircularProgressIndicator(Modifier.size(32.dp), color = PocketOrange, strokeWidth = 3.dp)
+                             Spacer(Modifier.height(14.dp))
+                             Text(
+                                 stringResource(R.string.st_discovering_models_from, selectedKind.localizedTitle()),
+@@ -602,8 +618,8 @@
+                         if (modelSearch.isNotBlank()) {
+                             Surface(
+                                 shape = RoundedCornerShape(14.dp),
+-                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
++                                color = PocketOrange.copy(alpha = 0.12f),
++                                border = BorderStroke(1.dp, PocketOrange.copy(alpha = 0.5f)),
+                                 modifier = Modifier
+                                     .fillMaxWidth()
+                                     .clickable {
+@@ -616,11 +632,11 @@
+                                     Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                     verticalAlignment = Alignment.CenterVertically,
+                                 ) {
+-                                    Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
++                                    Icon(Icons.Default.Check, null, tint = PocketOrange, modifier = Modifier.size(18.dp))
+                                     Spacer(Modifier.width(10.dp))
+                                     Column(Modifier.weight(1f)) {
+                                         Text(stringResource(R.string.st_use_custom_model_id), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+-                                        Text(modelSearch.trim(), fontWeight = FontWeight.Bold, fontSize = 14.sp, color = MaterialTheme.colorScheme.primary)
++                                        Text(modelSearch.trim(), fontWeight = FontWeight.Bold, fontSize = 14.sp, color = PocketOrange)
+                                     }
+                                 }
+                             }
+@@ -650,10 +666,10 @@
+                                 val isSelected = model == opt.id
+                                 Surface(
+                                     shape = RoundedCornerShape(14.dp),
+-                                    color = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.10f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f),
++                                    color = if (isSelected) PocketOrange.copy(alpha = 0.10f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f),
+                                     border = BorderStroke(
+                                         1.dp,
+-                                        if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
++                                        if (isSelected) PocketOrange.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                     ),
+                                     modifier = Modifier
+                                         .fillMaxWidth()
+@@ -667,11 +683,20 @@
+                                         Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                         verticalAlignment = Alignment.CenterVertically,
+                                     ) {
+-                                        ModelPickerDetails(
+-                                            model = opt,
+-                                            showCurrent = isSelected,
+-                                            modifier = Modifier.weight(1f),
+-                                        )
++                                        Column(Modifier.weight(1f)) {
++                                            Text(
++                                                opt.displayName,
++                                                fontWeight = FontWeight.SemiBold,
++                                                fontSize = 14.sp,
++                                                color = if (isSelected) PocketOrange else MaterialTheme.colorScheme.onSurface,
++                                            )
++                                            Text(
++                                                opt.id,
++                                                fontSize = 11.sp,
++                                                fontFamily = FontFamily.Monospace,
++                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
++                                            )
++                                        }
+                                         AgentSelectionDot(selected = isSelected)
+                                     }
+                                 }
+@@ -688,8 +713,8 @@
+                             item {
+                                 Surface(
+                                     shape = RoundedCornerShape(14.dp),
+-                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
++                                    color = PocketOrange.copy(alpha = 0.12f),
++                                    border = BorderStroke(1.dp, PocketOrange.copy(alpha = 0.5f)),
+                                     modifier = Modifier
+                                         .fillMaxWidth()
+                                         .clickable {
+@@ -702,11 +727,11 @@
+                                         Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                         verticalAlignment = Alignment.CenterVertically,
+                                     ) {
+-                                        Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
++                                        Icon(Icons.Default.Check, null, tint = PocketOrange, modifier = Modifier.size(18.dp))
+                                         Spacer(Modifier.width(10.dp))
+                                         Column(Modifier.weight(1f)) {
+                                             Text(stringResource(R.string.st_use_custom_model_id), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+-                                            Text(modelSearch.trim(), fontWeight = FontWeight.Bold, fontSize = 14.sp, color = MaterialTheme.colorScheme.primary)
++                                            Text(modelSearch.trim(), fontWeight = FontWeight.Bold, fontSize = 14.sp, color = PocketOrange)
+                                         }
+                                     }
+                                 }
+@@ -716,10 +741,10 @@
+                             val isSelected = model == option.id
+                             Surface(
+                                 shape = RoundedCornerShape(14.dp),
+-                                color = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.10f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f),
++                                color = if (isSelected) PocketOrange.copy(alpha = 0.10f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f),
+                                 border = BorderStroke(
+                                     1.dp,
+-                                    if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
++                                    if (isSelected) PocketOrange.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                 ),
+                                 modifier = Modifier
+                                     .fillMaxWidth()
+@@ -733,11 +758,32 @@
+                                     Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                     verticalAlignment = Alignment.CenterVertically,
+                                 ) {
+-                                    ModelPickerDetails(
+-                                        model = option,
+-                                        showCurrent = isSelected,
+-                                        modifier = Modifier.weight(1f),
+-                                    )
++                                    Column(Modifier.weight(1f)) {
++                                        Row(verticalAlignment = Alignment.CenterVertically) {
++                                            Text(
++                                                option.displayName,
++                                                fontWeight = FontWeight.SemiBold,
++                                                fontSize = 14.sp,
++                                                color = if (isSelected) PocketOrange else MaterialTheme.colorScheme.onSurface,
++                                                maxLines = 1,
++                                                overflow = TextOverflow.Ellipsis,
++                                            )
++                                            if (option.isFree) {
++                                                Spacer(Modifier.width(6.dp))
++                                                Text(stringResource(R.string.st_free), color = Color(0xFF58C99C), fontSize = 10.sp, fontWeight = FontWeight.Bold)
++                                            }
++                                        }
++                                        if (option.displayName != option.id) {
++                                            Text(
++                                                option.id,
++                                                fontSize = 11.sp,
++                                                fontFamily = FontFamily.Monospace,
++                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
++                                                maxLines = 1,
++                                                overflow = TextOverflow.Ellipsis,
++                                            )
++                                        }
++                                    }
+                                     AgentSelectionDot(selected = isSelected)
+                                 }
+                             }
+@@ -749,7 +795,6 @@
+     }
+ 
+     Scaffold(
+-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+         topBar = {
+             TopAppBar(
+                 modifier = Modifier.padding(top = 4.dp),
+@@ -819,7 +864,7 @@
+                 .fillMaxSize()
+                 .padding(padding)
+                 .imePadding(),
+-            contentPadding = PaddingValues(start = 16.dp, top = 10.dp, end = 16.dp, bottom = 28.dp),
++            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+             verticalArrangement = Arrangement.spacedBy(16.dp),
+         ) {
+             // ── 1. Compact 3-Way Segmented Engine Selector ──
+@@ -870,7 +915,7 @@
+                                             )
+                                             if (updateAvailable) {
+                                                 Spacer(Modifier.width(3.dp))
+-                                                Box(Modifier.size(5.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
++                                                Box(Modifier.size(5.dp).background(PocketOrange, CircleShape))
+                                             }
+                                         }
+                                     }
+@@ -976,9 +1021,11 @@
+                 }
+             }
+ 
+-            // ── 2a. Antigravity Google account (parallel auth; Free models uses shared provider card below) ──
++            // ── 2. Primary Configuration Card (Antigravity OR Provider) ──
+             item {
+-                if (viewedAgentInstalled && viewedAgent == state.agentKind && state.agentKind == AgentKind.ANTIGRAVITY) {
++                if (!viewedAgentInstalled || viewedAgent != state.agentKind) {
++                    // Installation/selection guidance is shown directly below the tabs.
++                } else if (state.agentKind == AgentKind.ANTIGRAVITY) {
+                     AgentAntigravityCard(
+                         state = state,
+                         code = antigravityCode,
+@@ -991,18 +1038,10 @@
+                         onSetEffort = onSetAntigravityEffort,
+                         onTest = onPing,
+                     )
+-                }
+-            }
+-
+-            // ── 2b. Shared providers (Free models + API keys) for every agent including Antigravity ──
+-            item {
+-                if (!viewedAgentInstalled || viewedAgent != state.agentKind) {
+-                    // Installation/selection guidance is shown directly below the tabs.
+-                } else if (providersForAgent(state.agentKind).isNotEmpty()) {
++                } else {
+                     AgentProviderCard(
+                         onTest = onPing,
+                         state = state,
+-                        configuredProviderKinds = configuredProviderKinds,
+                         selectedKind = selectedKind,
+                         baseUrl = baseUrl,
+                         model = model,
+@@ -1010,6 +1049,7 @@
+                         openRouterProviderOrder = openRouterProviderOrder,
+                         openRouterAllowFallbacks = openRouterAllowFallbacks,
+                         apiKey = apiKey,
++                        customHeaders = customHeaders,
+                         models = models,
+                         isDiscovering = isDiscovering,
+                         isValidating = isValidating,
+@@ -1022,26 +1062,17 @@
+                         newApiKey = newApiKey,
+                         newKeyVisible = newKeyVisible,
+                         onProvider = { kind ->
+-                            if (kind != selectedKind) {
+-                                onStashProvider(
+-                                    ProviderProfile(
+-                                        kind = selectedKind,
+-                                        baseUrl = baseUrl,
+-                                        model = model,
+-                                        dshApi = dshApi,
+-                                        openRouterProviderOrder = openRouterProviderOrder,
+-                                        openRouterAllowFallbacks = openRouterAllowFallbacks,
+-                                    ),
+-                                    apiKey,
+-                                )
+-                            }
+-                            val restored = onLoadProviderKind(kind)
+                             selectedKind = kind
+-                            baseUrl = restored.baseUrl.ifBlank { kind.defaultBaseUrl }
+-                            model = restored.model.ifBlank { kind.defaultModel }
+-                            dshApi = restored.dshApi.ifBlank { defaultDshApiForProvider(kind) }
+-                            openRouterProviderOrder = restored.openRouterProviderOrder
+-                            openRouterAllowFallbacks = restored.openRouterAllowFallbacks
++                            baseUrl = kind.defaultBaseUrl
++                            model = kind.defaultModel
++                            dshApi = defaultDshApiForProvider(kind)
++                            openRouterProviderOrder = ""
++                            openRouterAllowFallbacks = true
++                            customHeaders = if (kind == state.provider.kind && baseUrl == state.provider.baseUrl) {
++                                state.provider.customHeaders
++                            } else {
++                                ""
++                            }
+                             models = emptyList()
+                             modelSearch = ""
+                             showModels = false
+@@ -1049,11 +1080,10 @@
+                             newApiKey = ""
+                             status = null
+                             statusProviderMessage = null
+-                            apiKey = getSavedApiKey(kind)
+-                            savedKeys = getSavedApiKeys(kind)
+                         },
+                         onBaseUrl = {
+                             baseUrl = it
++                            customHeaders = ""
+                             if (state.agentKind == AgentKind.DEEPSEEK_HARNESS && selectedKind == ProviderKind.CUSTOM) {
+                                 dshApi = inferredDshApiForUrl(it)
+                             }
+@@ -1063,6 +1093,13 @@
+                             keyConnectionStatuses = emptyMap()
+                         },
+                         onModel = { model = it; status = null; statusProviderMessage = null; keyConnectionStatuses = emptyMap() },
++                        onCustomHeaders = {
++                            customHeaders = it
++                            models = emptyList()
++                            status = null
++                            statusProviderMessage = null
++                            keyConnectionStatuses = emptyMap()
++                        },
+                         onDshApi = { dshApi = it; status = null; statusProviderMessage = null; keyConnectionStatuses = emptyMap() },
+                         onOpenRouterProviderOrder = {
+                             openRouterProviderOrder = it
+@@ -1093,7 +1130,6 @@
+                             status = context.getString(R.string.st_active_key_changed_for, context.getString(selectedKind.titleRes()))
+                             statusOk = true
+                         },
+-                        onClearProvider = { onClearProviderKind(selectedKind) },
+                         onRemoveKey = { keyId ->
+                             savedKeys = onRemoveApiKey(selectedKind, keyId)
+                             apiKey = getSavedApiKey(selectedKind)
+@@ -1126,6 +1162,7 @@
+                                     dshApi = dshApi,
+                                     openRouterProviderOrder = openRouterProviderOrder,
+                                     openRouterAllowFallbacks = openRouterAllowFallbacks,
++                                    customHeaders = customHeaders,
+                                 )
+                                 if (kind == ProviderKind.CLAUDE) {
+                                     onSaveProvider(profile, apiKey.trim())
+@@ -1145,8 +1182,6 @@
+                                             status = selectedProviderVerifiedMessage
+                                             statusOk = true
+                                         }
+-                                        // Keep top Online/Attention pill in sync with Test connection.
+-                                        onPing()
+                                     }
+                                     is ConnectionValidation.Failure -> {
+                                         if (activeKeyId != null) {
+@@ -1166,83 +1201,11 @@
+                 }
+             }
+ 
+-            // ── Shared: 9Router local gateway ──
+-            item {
+-                if (viewedAgentInstalled && viewedAgent == state.agentKind && nineRouter != null) {
+-                    LaunchedEffect(nineRouter) { nineRouter.refresh() }
+-                    val nrState by nineRouter.state.collectAsState()
+-                    var specialExpanded by rememberSaveable { mutableStateOf(false) }
+-                    val specialSubtitle = when (nrState.phase) {
+-                        NineRouterPhase.NEED_RUNTIME -> stringResource(R.string.nine_router_need_runtime)
+-                        NineRouterPhase.INSTALLING -> stringResource(R.string.nine_router_install)
+-                        NineRouterPhase.RUNNING -> stringResource(R.string.nine_router_section_subtitle)
+-                        else -> nrState.detail.ifBlank { stringResource(R.string.nine_router_section_subtitle) }
+-                    }
+-                    Surface(
+-                        color = MaterialTheme.colorScheme.surface,
+-                        shape = RoundedCornerShape(20.dp),
+-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+-                        modifier = Modifier.fillMaxWidth(),
+-                    ) {
+-                        Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+-                            PremiumSummaryRow(
+-                                icon = Icons.Default.SmartToy,
+-                                title = stringResource(R.string.special_providers_title),
+-                                subtitle = specialSubtitle,
+-                                expanded = specialExpanded,
+-                                onClick = { specialExpanded = !specialExpanded },
+-                            )
+-                            AnimatedVisibility(specialExpanded) {
+-                                Column(
+-                                    Modifier.padding(bottom = 12.dp),
+-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+-                                ) {
+-                                    NineRouterCard(
+-                                        state = nrState,
+-                                        busy = nrState.busy,
+-                                        onInstall = onNineRouterInstall,
+-                                        onInstallRuntime = onNineRouterInstallRuntime,
+-                                        onStart = onNineRouterStart,
+-                                        onStop = onNineRouterStop,
+-                                        onConnect = { onNineRouterConnect { _, _ -> } },
+-                                        onOpenDashboard = onNineRouterOpenDashboard,
+-                                        onCheckUpdates = onNineRouterCheckUpdates,
+-                                    )
+-                                }
+-                            }
+-                        }
+-                    }
+-                }
+-            }
+-
+-            // ── Shared: Fallbacks (agent-independent harness routing) ──
+-            item {
+-                if (viewedAgentInstalled && viewedAgent == state.agentKind) {
+-                    Surface(
+-                        color = MaterialTheme.colorScheme.surface,
+-                        shape = RoundedCornerShape(20.dp),
+-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+-                        modifier = Modifier.fillMaxWidth(),
+-                    ) {
+-                        Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+-                            FallbackEditorSection(
+-                                policy = state.fallbackPolicy,
+-                                configuredProviders = run {
+-                                    val catalogAllowed = providersForAgent(state.agentKind).toSet()
+-                                    val nineLinked = ProviderKind.NINE_ROUTER in configuredProviderKinds
+-                                    val allowed = if (nineLinked) catalogAllowed + ProviderKind.NINE_ROUTER else catalogAllowed
+-                                    val configured = configuredProviderKinds
+-                                        .filter { it in allowed }
+-                                        .toSet()
+-                                    configured.ifEmpty { setOf(ProviderKind.FREE_MODELS).filter { it in allowed }.toSet() }
+-                                        .ifEmpty { allowed }
+-                                },
+-                                currentProvider = selectedKind,
+-                                currentModels = models,
+-                                onSave = onSaveFallbackPolicy,
+-                            )
+-                        }
+-                    }
++            item(key = "mcp-servers") {
++                OutlinedButton(onClick = onOpenMcpServers, modifier = Modifier.fillMaxWidth()) {
++                    Icon(Icons.Default.Link, contentDescription = null)
++                    Spacer(Modifier.width(8.dp))
++                    Text(stringResource(R.string.mcp_title))
+                 }
+             }
+ 
+@@ -1422,7 +1385,7 @@
+                             Text(
+                                 stringResource(R.string.st_sync),
+                                 fontSize = 11.sp,
+-                                color = MaterialTheme.colorScheme.primary,
++                                color = PocketOrange,
+                                 fontWeight = FontWeight.SemiBold,
+                             )
+                         }
+@@ -1443,13 +1406,13 @@
+                             Box(
+                                 modifier = Modifier
+                                     .size(32.dp)
+-                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f), RoundedCornerShape(9.dp)),
++                                    .background(PocketOrange.copy(alpha = 0.12f), RoundedCornerShape(9.dp)),
+                                 contentAlignment = Alignment.Center,
+                             ) {
+                                 Icon(
+                                     Icons.Default.AutoAwesome,
+                                     contentDescription = null,
+-                                    tint = MaterialTheme.colorScheme.primary,
++                                    tint = PocketOrange,
+                                     modifier = Modifier.size(16.dp),
+                                 )
+                             }
+@@ -1492,6 +1455,7 @@
+                         "low" -> stringResource(R.string.st_effort_low_caption)
+                         "medium" -> stringResource(R.string.st_effort_medium_caption)
+                         "high" -> stringResource(R.string.st_effort_high_caption)
++                        "xhigh" -> stringResource(R.string.st_effort_extra_high)
+                         else -> stringResource(R.string.st_effort_medium_caption)
+                     }
+                     Row(
+@@ -1508,7 +1472,7 @@
+                         Text(
+                             effortCaption,
+                             fontSize = 11.sp,
+-                            color = MaterialTheme.colorScheme.primary,
++                            color = PocketOrange,
+                             fontWeight = FontWeight.Medium,
+                         )
+                     }
+@@ -1523,11 +1487,17 @@
+                             modifier = Modifier.padding(3.dp),
+                             horizontalArrangement = Arrangement.spacedBy(3.dp),
+                         ) {
+-                            listOf("low", "medium", "high").forEach { effort ->
++                            val extraHigh = antigravityModelWithEffort(state.antigravityModel, "xhigh")
++                            val efforts = if (extraHigh != null && extraHigh in state.antigravityModels) {
++                                listOf("low", "medium", "high", "xhigh")
++                            } else {
++                                listOf("low", "medium", "high")
++                            }
++                            efforts.forEach { effort ->
+                                 val isSelected = state.antigravityEffort == effort
+                                 Surface(
+                                     shape = RoundedCornerShape(9.dp),
+-                                    color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
++                                    color = if (isSelected) PocketOrange else Color.Transparent,
+                                     modifier = Modifier
+                                         .weight(1f)
+                                         .clickable { onSetEffort(effort) },
+@@ -1541,6 +1511,7 @@
+                                                 "low" -> stringResource(R.string.st_effort_low)
+                                                 "medium" -> stringResource(R.string.st_effort_medium)
+                                                 "high" -> stringResource(R.string.st_effort_high)
++                                                "xhigh" -> stringResource(R.string.st_effort_extra_high)
+                                                 else -> effort
+                                             },
+                                             fontSize = 12.sp,
+@@ -1561,18 +1532,18 @@
+                     enabled = state.apiPingStatus != ApiPingStatus.PINGING,
+                     modifier = Modifier.fillMaxWidth().height(46.dp),
+                     shape = RoundedCornerShape(13.dp),
+-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)),
++                    border = BorderStroke(1.dp, PocketOrange.copy(alpha = 0.7f)),
+                 ) {
+                     if (state.apiPingStatus == ApiPingStatus.PINGING) {
+-                        CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 1.8.dp, color = MaterialTheme.colorScheme.primary)
++                        CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 1.8.dp, color = PocketOrange)
+                         Spacer(Modifier.width(8.dp))
+                     } else {
+-                        Icon(Icons.Default.Refresh, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
++                        Icon(Icons.Default.Refresh, null, Modifier.size(16.dp), tint = PocketOrange)
+                         Spacer(Modifier.width(8.dp))
+                     }
+                     Text(
+                         if (state.apiPingStatus == ApiPingStatus.PINGING) stringResource(R.string.st_testing_connection) else stringResource(R.string.agent_test_connection),
+-                        color = MaterialTheme.colorScheme.primary,
++                        color = PocketOrange,
+                         fontWeight = FontWeight.SemiBold,
+                     )
+                 }
+@@ -1610,10 +1581,35 @@
+ }
+ 
+ @Composable
++internal fun CustomProviderHeadersField(value: String, onValueChange: (String) -> Unit) {
++    val invalid = remember(value) { com.jarves.mh.model.parseCustomProviderHeaders(value) == null }
++    OutlinedTextField(
++        value = value,
++        onValueChange = onValueChange,
++        label = { Text(stringResource(R.string.provider_custom_headers)) },
++        supportingText = {
++            Text(stringResource(if (invalid) R.string.provider_custom_headers_invalid else R.string.provider_custom_headers_help))
++        },
++        isError = invalid,
++        minLines = 2,
++        maxLines = 4,
++        visualTransformation = VisualTransformation { text ->
++            val masked = text.text.split('\n').joinToString("\n") { line ->
++                val separator = line.indexOf(':')
++                if (separator < 0) line else line.take(separator + 1) + "•".repeat(line.length - separator - 1)
++            }
++            TransformedText(AnnotatedString(masked), OffsetMapping.Identity)
++        },
++        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
++        modifier = Modifier.fillMaxWidth(),
++        shape = RoundedCornerShape(12.dp),
++    )
++}
++
++@Composable
+ private fun AgentProviderCard(
+     onTest: () -> Unit = {},
+     state: AppUiState,
+-    configuredProviderKinds: Set<ProviderKind> = emptySet(),
+     selectedKind: ProviderKind,
+     baseUrl: String,
+     model: String,
+@@ -1621,6 +1617,7 @@
+     openRouterProviderOrder: String,
+     openRouterAllowFallbacks: Boolean,
+     apiKey: String,
++    customHeaders: String,
+     models: List<DiscoveredModel>,
+     isDiscovering: Boolean,
+     isValidating: Boolean,
+@@ -1634,6 +1631,7 @@
+     newKeyVisible: Boolean,
+     onProvider: (ProviderKind) -> Unit,
+     onBaseUrl: (String) -> Unit,
++    onCustomHeaders: (String) -> Unit,
+     onModel: (String) -> Unit,
+     onDshApi: (String) -> Unit,
+     onOpenRouterProviderOrder: (String) -> Unit,
+@@ -1644,17 +1642,11 @@
+     onAddKey: () -> Unit,
+     onActivateKey: (String) -> Unit,
+     onRemoveKey: (String) -> Unit,
+-    onClearProvider: () -> Unit = {},
+     onOpenModelSheet: () -> Unit,
+     onDiscover: () -> Unit,
+     onValidate: () -> Unit,
+ ) {
+-    val nineLinked = ProviderKind.NINE_ROUTER in configuredProviderKinds ||
+-        selectedKind == ProviderKind.NINE_ROUTER
+-    val visibleKinds = remember(state.agentKind, nineLinked) {
+-        val base = providersForAgent(state.agentKind)
+-        if (nineLinked && ProviderKind.NINE_ROUTER !in base) base + ProviderKind.NINE_ROUTER else base
+-    }
++    val visibleKinds = remember(state.agentKind) { providersForAgent(state.agentKind) }
+     var connectionExpanded by rememberSaveable(selectedKind) { mutableStateOf(false) }
+     // Keep this state across provider changes so selecting Custom API can
+     // immediately reveal its required setup instead of resetting on recomposition.
+@@ -1675,35 +1667,6 @@
+             Modifier.padding(horizontal = 16.dp, vertical = 18.dp),
+         ) {
+             Text(stringResource(R.string.agent_provider_title), fontSize = 20.sp, fontWeight = FontWeight.Bold)
+-            Spacer(Modifier.height(6.dp))
+-            Text(
+-                stringResource(R.string.agent_provider_help),
+-                fontSize = 12.sp,
+-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+-                lineHeight = 16.sp,
+-            )
+-            Spacer(Modifier.height(6.dp))
+-            val realConfigured = configuredProviderKinds.filter { it != ProviderKind.FREE_MODELS }
+-            Text(
+-                stringResource(
+-                    R.string.agent_provider_configured_count,
+-                    realConfigured.size,
+-                ),
+-                fontSize = 11.sp,
+-                fontWeight = FontWeight.SemiBold,
+-                color = MaterialTheme.colorScheme.primary,
+-            )
+-            if (selectedKind != ProviderKind.FREE_MODELS && selectedKind in configuredProviderKinds) {
+-                TextButton(onClick = onClearProvider) {
+-                    Text(stringResource(R.string.agent_provider_remove), color = MaterialTheme.colorScheme.error)
+-                }
+-            }
+-            Spacer(Modifier.height(4.dp))
+-            Text(
+-                stringResource(R.string.agent_provider_switch_hint, stringResource(selectedKind.titleRes())),
+-                fontSize = 11.sp,
+-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+-            )
+             Spacer(Modifier.height(12.dp))
+ 
+             PremiumSummaryRow(
+@@ -1737,44 +1700,7 @@
+                                     verticalAlignment = Alignment.CenterVertically,
+                                 ) {
+                                     Column(Modifier.weight(1f)) {
+-                                        Row(verticalAlignment = Alignment.CenterVertically) {
+-                                            Text(stringResource(kind.titleRes()), fontWeight = FontWeight.Medium, fontSize = 13.sp)
+-                                            // Saved only when actually configured — never because it is selected.
+-                                            val isConfigured = when {
+-                                                kind == ProviderKind.FREE_MODELS -> true
+-                                                kind == selectedKind -> false
+-                                                else -> kind in configuredProviderKinds
+-                                            }
+-                                            if (kind == selectedKind) {
+-                                                Spacer(Modifier.width(8.dp))
+-                                                Surface(
+-                                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
+-                                                    shape = RoundedCornerShape(6.dp),
+-                                                ) {
+-                                                    Text(
+-                                                        stringResource(R.string.agent_provider_active_badge),
+-                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+-                                                        fontSize = 10.sp,
+-                                                        fontWeight = FontWeight.Bold,
+-                                                        color = MaterialTheme.colorScheme.primary,
+-                                                    )
+-                                                }
+-                                            } else if (isConfigured) {
+-                                                Spacer(Modifier.width(8.dp))
+-                                                Surface(
+-                                                    color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.12f),
+-                                                    shape = RoundedCornerShape(6.dp),
+-                                                ) {
+-                                                    Text(
+-                                                        stringResource(R.string.agent_provider_saved_badge),
+-                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+-                                                        fontSize = 10.sp,
+-                                                        fontWeight = FontWeight.SemiBold,
+-                                                        color = MaterialTheme.colorScheme.secondary,
+-                                                    )
+-                                                }
+-                                            }
+-                                        }
++                                        Text(stringResource(kind.titleRes()), fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                         Text(stringResource(kind.subtitleRes()), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                     }
+                                     AgentSelectionDot(selectedKind == kind)
+@@ -1829,6 +1755,9 @@
+                             modifier = Modifier.fillMaxWidth(),
+                             shape = RoundedCornerShape(12.dp),
+                         )
++                        if (selectedKind == ProviderKind.CUSTOM && state.agentKind == AgentKind.CLAUDE_CODE) {
++                            CustomProviderHeadersField(customHeaders, onCustomHeaders)
++                        }
+                         if (selectedKind == ProviderKind.LLM_ROUTER) {
+                             OutlinedTextField(
+                                 value = openRouterProviderOrder,
+@@ -1893,7 +1822,7 @@
+                         if (isDiscovering) stringResource(R.string.agent_discovering) else if (models.isEmpty()) stringResource(R.string.agent_discover_models) else stringResource(R.string.agent_models_count, models.size),
+                         fontSize = 11.sp,
+                         fontWeight = FontWeight.SemiBold,
+-                        color = MaterialTheme.colorScheme.primary,
++                        color = PocketOrange,
+                         modifier = Modifier.clickable(enabled = !isDiscovering, onClick = onDiscover).padding(6.dp),
+                     )
+                 }
+@@ -1918,7 +1847,7 @@
+             if (status != null) {
+                 Column(modifier = Modifier.padding(start = 48.dp, end = 8.dp, bottom = 8.dp)) {
+                     Row(verticalAlignment = Alignment.CenterVertically) {
+-                        Icon(if (statusOk) Icons.Default.Info else Icons.Default.Warning, null, tint = if (statusOk) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error, modifier = Modifier.size(14.dp))
++                        Icon(if (statusOk) Icons.Default.Info else Icons.Default.Warning, null, tint = if (statusOk) PocketOrange else MaterialTheme.colorScheme.error, modifier = Modifier.size(14.dp))
+                         Spacer(Modifier.width(7.dp))
+                         Text(status, fontSize = 10.sp, lineHeight = 14.sp, color = if (statusOk) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
+                     }
+@@ -1985,7 +1914,7 @@
+                         Text(
+                             if (addKeyExpanded) stringResource(R.string.action_cancel) else stringResource(R.string.st_add_key_plus),
+                             fontSize = 11.sp,
+-                            color = MaterialTheme.colorScheme.primary,
++                            color = PocketOrange,
+                             fontWeight = FontWeight.SemiBold,
+                             modifier = Modifier.clickable { addKeyExpanded = !addKeyExpanded }.padding(6.dp),
+                         )
+@@ -2000,7 +1929,7 @@
+                                 ) {
+                                     Column(Modifier.weight(1f)) {
+                                         Text(key.name, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+-                                        Text(if (key.isActive) stringResource(R.string.st_active) else stringResource(R.string.st_tap_to_activate), fontSize = 10.sp, color = if (key.isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
++                                        Text(if (key.isActive) stringResource(R.string.st_active) else stringResource(R.string.st_tap_to_activate), fontSize = 10.sp, color = if (key.isActive) PocketOrange else MaterialTheme.colorScheme.onSurfaceVariant)
+                                     }
+                                     AgentSelectionDot(key.isActive)
+                                     IconButton(onClick = { onRemoveKey(key.id) }) {
+@@ -2064,17 +1993,17 @@
+             Spacer(Modifier.height(12.dp))
+             OutlinedButton(
+                 onClick = onValidate,
+-                enabled = (apiKey.isNotBlank() || selectedKind == ProviderKind.CUSTOM || selectedKind == ProviderKind.FREE_MODELS) && !isDiscovering && !isValidating &&
++                enabled = (apiKey.isNotBlank() || selectedKind == ProviderKind.CUSTOM) && !isDiscovering && !isValidating &&
+                     (selectedKind == ProviderKind.CLAUDE || (baseUrl.isNotBlank() && model.isNotBlank())),
+                 modifier = Modifier.fillMaxWidth().height(46.dp),
+                 shape = RoundedCornerShape(13.dp),
+-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)),
++                border = BorderStroke(1.dp, PocketOrange.copy(alpha = 0.7f)),
+             ) {
+                 if (isValidating) {
+-                    CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 1.8.dp, color = MaterialTheme.colorScheme.primary)
++                    CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 1.8.dp, color = PocketOrange)
+                     Spacer(Modifier.width(8.dp))
+                 } else {
+-                    Icon(if (selectedKind == ProviderKind.CLAUDE) Icons.Default.Check else Icons.Default.Refresh, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
++                    Icon(if (selectedKind == ProviderKind.CLAUDE) Icons.Default.Check else Icons.Default.Refresh, null, Modifier.size(16.dp), tint = PocketOrange)
+                     Spacer(Modifier.width(8.dp))
+                 }
+                 Text(
+@@ -2084,7 +2013,7 @@
+                         selectedKind == ProviderKind.CLAUDE -> stringResource(R.string.st_save_subscription_token)
+                         else -> stringResource(R.string.agent_test_connection)
+                     },
+-                    color = MaterialTheme.colorScheme.primary,
++                    color = PocketOrange,
+                     fontWeight = FontWeight.SemiBold,
+                 )
+             }
+@@ -2096,17 +2025,17 @@
+                     enabled = state.apiPingStatus != ApiPingStatus.PINGING && !isValidating,
+                     modifier = Modifier.fillMaxWidth().height(46.dp),
+                     shape = RoundedCornerShape(13.dp),
+-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)),
++                    border = BorderStroke(1.dp, PocketOrange.copy(alpha = 0.7f)),
+                 ) {
+                     if (state.apiPingStatus == ApiPingStatus.PINGING) {
+-                        CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 1.8.dp, color = MaterialTheme.colorScheme.primary)
++                        CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 1.8.dp, color = PocketOrange)
+                     } else {
+-                        Icon(Icons.Default.Refresh, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
++                        Icon(Icons.Default.Refresh, null, Modifier.size(16.dp), tint = PocketOrange)
+                     }
+                     Spacer(Modifier.width(8.dp))
+                     Text(
+                         stringResource(if (state.apiPingStatus == ApiPingStatus.PINGING) R.string.st_testing_connection else R.string.agent_test_connection),
+-                        color = MaterialTheme.colorScheme.primary,
++                        color = PocketOrange,
+                         fontWeight = FontWeight.SemiBold,
+                     )
+                 }
+@@ -2149,10 +2078,10 @@
+         verticalAlignment = Alignment.CenterVertically,
+     ) {
+         Box(
+-            modifier = Modifier.size(38.dp).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f), RoundedCornerShape(11.dp)),
++            modifier = Modifier.size(38.dp).background(PocketOrange.copy(alpha = 0.10f), RoundedCornerShape(11.dp)),
+             contentAlignment = Alignment.Center,
+         ) {
+-            Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(19.dp))
++            Icon(icon, null, tint = PocketOrange, modifier = Modifier.size(19.dp))
+         }
+         Spacer(Modifier.width(12.dp))
+         Column(Modifier.weight(1f)) {
+@@ -2213,10 +2142,10 @@
+                 if (state.agentUpdatesChecking) {
+                     CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 1.6.dp)
+                 } else {
+-                    Icon(Icons.Default.Refresh, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
++                    Icon(Icons.Default.Refresh, contentDescription = null, tint = PocketOrange, modifier = Modifier.size(14.dp))
+                 }
+                 Spacer(Modifier.width(5.dp))
+-                Text(stringResource(R.string.agent_check_updates), color = MaterialTheme.colorScheme.primary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
++                Text(stringResource(R.string.agent_check_updates), color = PocketOrange, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+             }
+         }
+ 
+@@ -2230,8 +2159,8 @@
+ 
+                 Surface(
+                     shape = RoundedCornerShape(12.dp),
+-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
++                    color = PocketOrange.copy(alpha = 0.08f),
++                    border = BorderStroke(1.dp, PocketOrange.copy(alpha = 0.28f)),
+                 ) {
+                     Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                         Row(verticalAlignment = Alignment.CenterVertically) {
+@@ -2239,7 +2168,7 @@
+                                 Text(agent.localizedTitle(), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                 Text("v${update.installedVersion} → v${update.latestVersion}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                             }
+-                            Text(stringResource(R.string.st_update_badge), color = MaterialTheme.colorScheme.primary, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
++                            Text(stringResource(R.string.st_update_badge), color = PocketOrange, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                         }
+                         if (updating) {
+                             state.agentUpdateMessage?.let { Text(it, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+@@ -2324,10 +2253,10 @@
+ @Composable
+ private fun AgentSelectionDot(selected: Boolean) {
+     Box(
+-        Modifier.size(22.dp).border(if (selected) 2.dp else 1.5.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), CircleShape),
++        Modifier.size(22.dp).border(if (selected) 2.dp else 1.5.dp, if (selected) PocketOrange else MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), CircleShape),
+         contentAlignment = Alignment.Center,
+     ) {
+-        if (selected) Box(Modifier.size(10.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
++        if (selected) Box(Modifier.size(10.dp).background(PocketOrange, CircleShape))
+     }
+ }
+ 
+@@ -2339,6 +2268,12 @@
+     ProviderKind.OPENCODE_ZEN -> listOf(
+         DiscoveredModel(ProviderKind.OPENCODE_ZEN.defaultModel, context.getString(R.string.md_model_opencode_default)),
+     )
++    ProviderKind.OPENCODE_GO -> listOf(
++        DiscoveredModel("deepseek-v4.1-flash", "DeepSeek V4.1 Flash"),
++        DiscoveredModel("kimi-k3.1-pro", "Kimi K3.1 Pro"),
++        DiscoveredModel("gpt-6-luna", "GPT-6 Luna"),
++        DiscoveredModel("claude-haiku-5-5", "Claude Haiku 5.5"),
++    )
+     ProviderKind.NVIDIA_NIM -> listOf(
+         DiscoveredModel(ProviderKind.NVIDIA_NIM.defaultModel, "Qwen 2.5 Coder 32B"),
+     )
+@@ -2353,7 +2288,6 @@
+         DiscoveredModel("openai/gpt-4o", "GPT-4o"),
+         DiscoveredModel("meta-llama/llama-3.3-70b-instruct", "Llama 3.3 70B"),
+     )
+-    ProviderKind.FREE_MODELS -> com.jarves.mh.model.FreeModelCatalog.asDiscovered()
+     ProviderKind.KIMI -> listOf(
+         DiscoveredModel("kimi-k2.6", "Kimi K2.6"),
+         DiscoveredModel("moonshot-v1-8k", "Moonshot v1 8K"),
+@@ -2364,159 +2298,3 @@
+     ) else emptyList()
+ }
+ 
+-
+-@Composable
+-private fun NineRouterCard(
+-    state: NineRouterState,
+-    busy: Boolean,
+-    onInstall: () -> Unit,
+-    onInstallRuntime: () -> Unit,
+-    onStart: () -> Unit,
+-    onStop: () -> Unit,
+-    onConnect: () -> Unit,
+-    onOpenDashboard: () -> Unit,
+-    onCheckUpdates: () -> Unit,
+-) {
+-    Surface(
+-        color = MaterialTheme.colorScheme.surface,
+-        shape = RoundedCornerShape(20.dp),
+-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+-        modifier = Modifier.fillMaxWidth(),
+-    ) {
+-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+-            Text(stringResource(R.string.nine_router_section_title), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+-            Text(
+-                stringResource(R.string.nine_router_section_subtitle),
+-                fontSize = 12.sp,
+-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+-            )
+-            val phaseLabel = when (state.phase) {
+-                NineRouterPhase.NEED_RUNTIME -> stringResource(R.string.nine_router_phase_need_runtime)
+-                NineRouterPhase.INSTALL -> stringResource(R.string.nine_router_phase_install)
+-                NineRouterPhase.INSTALLING -> stringResource(R.string.nine_router_phase_installing)
+-                NineRouterPhase.READY -> stringResource(R.string.nine_router_phase_ready)
+-                NineRouterPhase.STARTING -> stringResource(R.string.nine_router_phase_starting)
+-                NineRouterPhase.RUNNING -> stringResource(R.string.nine_router_phase_running)
+-                NineRouterPhase.STOPPING -> stringResource(R.string.nine_router_phase_stopping)
+-                NineRouterPhase.CONNECTING -> stringResource(R.string.nine_router_phase_connecting)
+-                NineRouterPhase.ERROR -> stringResource(R.string.nine_router_phase_error)
+-            }
+-            val statusLine = buildString {
+-                append(phaseLabel)
+-                state.installedVersion?.let { append(" · v"); append(it) }
+-                // Skip raw English detail when it duplicates phase guidance
+-                val detail = state.detail.trim()
+-                if (detail.isNotBlank() &&
+-                    !detail.equals("Install Linux runtime first.", ignoreCase = true)
+-                ) {
+-                    append(" · ")
+-                    append(detail)
+-                }
+-            }
+-            Text(statusLine, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+-            state.error?.let {
+-                Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.error, maxLines = 6)
+-            }
+-            state.notice?.let {
+-                Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, maxLines = 4)
+-            }
+-            Text(
+-                stringResource(R.string.nine_router_help),
+-                fontSize = 11.sp,
+-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+-                lineHeight = 15.sp,
+-            )
+-
+-            @Composable
+-            fun OneLine(text: String) {
+-                Text(
+-                    text = text,
+-                    maxLines = 1,
+-                    softWrap = false,
+-                    overflow = TextOverflow.Ellipsis,
+-                    fontSize = 13.sp,
+-                    textAlign = TextAlign.Center,
+-                )
+-            }
+-
+-            when (state.phase) {
+-                NineRouterPhase.NEED_RUNTIME -> {
+-                    Text(stringResource(R.string.nine_router_need_runtime), fontSize = 13.sp)
+-                    Button(
+-                        onClick = onInstallRuntime,
+-                        enabled = !busy,
+-                        modifier = Modifier.fillMaxWidth(),
+-                    ) {
+-                        OneLine(stringResource(R.string.nine_router_install_runtime))
+-                    }
+-                }
+-                NineRouterPhase.INSTALL, NineRouterPhase.ERROR -> {
+-                    Button(onClick = onInstall, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+-                        OneLine(
+-                            if (state.phase == NineRouterPhase.ERROR)
+-                                stringResource(R.string.nine_router_error_retry)
+-                            else
+-                                stringResource(R.string.nine_router_install)
+-                        )
+-                    }
+-                    if (!state.installedVersion.isNullOrBlank()) {
+-                        Button(onClick = onStart, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+-                            OneLine(stringResource(R.string.nine_router_start))
+-                        }
+-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+-                            OutlinedButton(onClick = onOpenDashboard, enabled = !busy, modifier = Modifier.weight(1f)) {
+-                                OneLine(stringResource(R.string.nine_router_open_dashboard))
+-                            }
+-                            OutlinedButton(onClick = onCheckUpdates, enabled = !busy, modifier = Modifier.weight(1f)) {
+-                                OneLine(stringResource(R.string.nine_router_check_updates))
+-                            }
+-                        }
+-                    }
+-                }
+-                NineRouterPhase.READY -> {
+-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+-                        Button(onClick = onStart, enabled = !busy, modifier = Modifier.weight(1f)) {
+-                            OneLine(stringResource(R.string.nine_router_start))
+-                        }
+-                        Button(onClick = onConnect, enabled = !busy, modifier = Modifier.weight(1f)) {
+-                            OneLine(stringResource(R.string.nine_router_add_provider))
+-                        }
+-                    }
+-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+-                        OutlinedButton(onClick = onOpenDashboard, enabled = !busy, modifier = Modifier.weight(1f)) {
+-                            OneLine(stringResource(R.string.nine_router_open_dashboard))
+-                        }
+-                        OutlinedButton(onClick = onCheckUpdates, enabled = !busy, modifier = Modifier.weight(1f)) {
+-                            OneLine(stringResource(R.string.nine_router_check_updates))
+-                        }
+-                    }
+-                }
+-                NineRouterPhase.RUNNING -> {
+-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+-                        OutlinedButton(onClick = onStop, enabled = !busy, modifier = Modifier.weight(1f)) {
+-                            OneLine(stringResource(R.string.nine_router_stop))
+-                        }
+-                        Button(onClick = onConnect, enabled = !busy, modifier = Modifier.weight(1f)) {
+-                            OneLine(stringResource(R.string.nine_router_add_provider))
+-                        }
+-                    }
+-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+-                        OutlinedButton(onClick = onOpenDashboard, enabled = !busy, modifier = Modifier.weight(1f)) {
+-                            OneLine(stringResource(R.string.nine_router_open_dashboard))
+-                        }
+-                        OutlinedButton(onClick = onCheckUpdates, enabled = !busy, modifier = Modifier.weight(1f)) {
+-                            OneLine(stringResource(R.string.nine_router_check_updates))
+-                        }
+-                    }
+-                }
+-                else -> {
+-                    if (busy) {
+-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+-                    }
+-                }
+-            }
+-        }
+-    }
+-}
+-
+-

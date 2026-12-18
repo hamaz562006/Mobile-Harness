@@ -10,7 +10,9 @@ import com.jarves.mh.model.ChatMessage
 import com.jarves.mh.model.DevStack
 import com.jarves.mh.model.ProjectKind
 import com.jarves.mh.model.ProviderKind
+// [FORK-START: free-models]
 import com.jarves.mh.model.FreeModelCatalog
+// [FORK-END: free-models]
 import com.jarves.mh.model.ProviderProfile
 import com.jarves.mh.model.RuntimeEvent
 import com.jarves.mh.model.ToolRequest
@@ -45,9 +47,11 @@ import org.json.JSONObject
 class DshRuntimeBridge(
     private val context: Context,
     private val secretFor: (ProviderProfile) -> String?,
-    private val changeControl: SharedChangeControl,
+    // [FORK-START: shared-control-fallback]
+    private val changeControl: SharedChangeControl = SharedChangeControl(context),
     private val fallbackPolicy: () -> com.jarves.mh.model.FallbackPolicy = { com.jarves.mh.model.FallbackPolicy() },
     private val resolveFallbackUpstream: (com.jarves.mh.model.FallbackTarget) -> FallbackUpstream? = { null },
+    // [FORK-END: shared-control-fallback]
 ) : RuntimeBridge {
     private val installer = RuntimeInstaller(context)
     private val checkpoints = changeControl.checkpoints
@@ -63,7 +67,7 @@ class DshRuntimeBridge(
     @Volatile private var foregroundResultPosted: Boolean = false
     @Volatile private var lastThinkingUpdateAt: Long = 0L
 
-    override suspend fun startSession(projectId: String, projectSlug: String, projectKind: ProjectKind, prompt: String, conversationHistory: List<ChatMessage>, provider: ProviderProfile): String = withContext(Dispatchers.IO + NonCancellable) {
+    override suspend fun startSession(projectId: String, projectSlug: String, projectKind: ProjectKind, prompt: String, conversationHistory: List<ChatMessage>, provider: ProviderProfile, selectedSkill: String?): String = withContext(Dispatchers.IO + NonCancellable) {
         val sessionId = UUID.randomUUID().toString()
         finishedSessions.remove(sessionId)
         activeSessionId = sessionId
@@ -90,8 +94,11 @@ class DshRuntimeBridge(
             return@withContext sessionId
         }
 
+        var skillSession: AgentSkillSession? = null
         var openRouterGateway: OpenRouterRoutingGateway? = null
+        // [FORK-START: fallback-gateway]
         var formatGateway: LocalFormatGateway? = null
+        // [FORK-END: fallback-gateway]
         runCatching {
             RuntimeTaskController.stopAction = {
                 userStopRequested = true
@@ -117,10 +124,9 @@ class DshRuntimeBridge(
             openRouterGateway = if (
                 provider.kind == ProviderKind.LLM_ROUTER && provider.openRouterProviders.isNotEmpty()
             ) OpenRouterRoutingGateway(provider, secret).start() else null
+            // [FORK-START: fallback-gateway]
             val policy = fallbackPolicy()
             val (fallbackOn, chain) = FallbackChain.build(provider, policy, resolveFallbackUpstream)
-            // Shared Fallbacks: any OpenAI-compatible DSH route (Free models, NIM, custom openai-*)
-            // goes through LocalFormatGateway so the same chain works for every agent.
             if (
                 openRouterGateway == null &&
                 baseRoute.custom != null &&
@@ -134,13 +140,22 @@ class DshRuntimeBridge(
                     fallbackChain = chain,
                 ).start()
             }
-            val route = when {
-                openRouterGateway != null && baseRoute.custom != null ->
-                    baseRoute.copy(custom = baseRoute.custom.copy(baseUrl = openRouterGateway!!.url))
-                formatGateway != null && baseRoute.custom != null ->
-                    baseRoute.copy(custom = baseRoute.custom.copy(baseUrl = formatGateway!!.url + "/v1"))
-                else -> baseRoute
+            val effectiveBaseRoute = if (formatGateway != null && baseRoute.custom != null) {
+                baseRoute.copy(custom = baseRoute.custom.copy(baseUrl = formatGateway!!.url + "/v1"))
+            } else {
+                baseRoute
             }
+            // [FORK-END: fallback-gateway]
+            val route = withOpenCodeGoSession(
+                if (openRouterGateway != null && baseRoute.custom != null) {
+                    baseRoute.copy(custom = baseRoute.custom.copy(baseUrl = openRouterGateway!!.url))
+                } else {
+                    baseRoute
+                },
+                provider,
+                // dsh starts a fresh process per turn; the project is this app's conversation.
+                conversationId = projectId,
+            )
             writeDshSettings(installed.rootfs, route, provider)
             val environment = linkedMapOf(
                 "DSH_HOME" to DSH_HOME_GUEST_PATH,
@@ -152,33 +167,65 @@ class DshRuntimeBridge(
             if (route.keyEnv != FALLBACK_KEY_ENV) environment.remove(FALLBACK_KEY_ENV)
 
             val guestWorkspacePath = "/workspace/$projectSlug"
-            val contextPrompt = buildContextPrompt(prompt, conversationHistory, guestWorkspacePath, projectKind)
-            val command = listOf("/usr/local/bin/dsh", "--profile", "sdk")
+            skillSession = AgentSkillSession.prepare(context, installed, com.jarves.mh.model.AgentKind.DEEPSEEK_HARNESS,
+                projectId, workspace, guestWorkspacePath, selectedSkill)
+            val request = skillSession?.prompt(prompt, selectedSkill) ?: prompt
+            val contextPrompt = buildContextPrompt(request, conversationHistory, guestWorkspacePath, projectKind)
+            val command = listOf("/usr/local/bin/dsh", "--profile", "sdk") + skillSession?.arguments.orEmpty()
             Log.d("DshBridge", "Route: ${route.name}, Model: ${provider.model}")
-            val process = installer.process(
-                installed.proot,
-                installed.rootfs,
-                workspace,
-                environment,
-                command,
-                guestWorkspacePath = guestWorkspacePath,
-                // dsh's editor saves through an atomic temp-file rename. PRoot's
-                // hard-link emulation turns that rename into a dangling `.l2s`
-                // symlink after the temp file is removed, losing the real file.
-                emulateHardLinks = false,
-            )
-            activeProcess = process
-            if (userStopRequested) process.destroy()
-            val sdkResult = runSdkSession(
-                process = process,
-                sessionId = sessionId,
-                route = route,
-                model = provider.model.ifBlank { route.defaultModel },
-                guestWorkspacePath = guestWorkspacePath,
-                prompt = contextPrompt,
-            )
-            val exit = process.waitFor()
-            Log.d("DshBridge", "SDK process exited with code $exit")
+            val taskStartedAt = android.os.SystemClock.elapsedRealtime()
+            var attemptPrompt = contextPrompt
+            var autoContinues = 0
+            var sdkResult: DshSdkRunResult
+            var exit: Int
+            while (true) {
+                val process = installer.process(
+                    installed.proot,
+                    installed.rootfs,
+                    workspace,
+                    environment,
+                    command,
+                    guestWorkspacePath = guestWorkspacePath,
+                    extraBinds = skillSession?.binds.orEmpty(),
+                    // dsh's editor saves through an atomic temp-file rename. PRoot's
+                    // hard-link emulation turns that rename into a dangling `.l2s`
+                    // symlink after the temp file is removed, losing the real file.
+                    emulateHardLinks = false,
+                )
+                activeProcess = process
+                if (userStopRequested) process.destroy()
+                sdkResult = runSdkSession(
+                    process = process,
+                    sessionId = sessionId,
+                    route = route,
+                    model = provider.model.ifBlank { route.defaultModel },
+                    guestWorkspacePath = guestWorkspacePath,
+                    prompt = attemptPrompt,
+                )
+                exit = process.waitFor()
+                Log.d("DshBridge", "SDK process exited with code $exit")
+                // dsh sometimes exits in the middle of a long task without a turn end or an
+                // error (#89). Instead of making the user type "continue", resume the same
+                // task automatically a few times if it has not started running tools.
+                if (!shouldAutoContinueDsh(sdkResult, userStopRequested, autoContinues)) break
+                autoContinues++
+                Log.w("DshBridge", "SDK exited mid-turn (code $exit); auto-continue $autoContinues")
+                eventBus.emit(
+                    RuntimeEvent.RuntimeLog(
+                        sessionId,
+                        "DeepSeek Harness",
+                        AppStrings.get(context, R.string.rt_dsh_auto_continue, autoContinues, MAX_DSH_AUTO_CONTINUES),
+                    ),
+                )
+                attemptPrompt = buildContextPrompt(
+                    skillSession?.prompt(dshContinuationPrompt(prompt), selectedSkill) ?: dshContinuationPrompt(prompt),
+                    conversationHistory,
+                    guestWorkspacePath,
+                    projectKind,
+                )
+                delay(DSH_AUTO_CONTINUE_DELAY_MS)
+                if (userStopRequested) break
+            }
             val changed = checkpoints.changedFiles(workspace, before)
             if (changed.isNotEmpty()) {
                 Log.d("DshBridge", "Changed files: $changed")
@@ -200,7 +247,21 @@ class DshRuntimeBridge(
                 )
             } else {
                 if (userStopRequested) throw DshSessionException("Stopped by user")
-                error(sdkResult.failure.ifBlank { "DeepSeek Harness stopped with exit code $exit" })
+                error(
+                    sdkResult.failure.ifBlank {
+                        val minutes = (android.os.SystemClock.elapsedRealtime() - taskStartedAt) / 60_000L
+                        buildString {
+                            append("DeepSeek Harness stopped unexpectedly (exit code $exit) after $minutes min without finishing the task.")
+                            if (autoContinues > 0) append(" It was resumed $autoContinues times.")
+                            sdkResult.diagnostic.takeIf(String::isNotBlank)?.let { append(" Last output: ").append(it.take(300)) }
+                            if (sdkResult.sawToolActivity) {
+                                append(' ').append(AppStrings.get(context, R.string.rt_dsh_review_before_continue))
+                            } else {
+                                append(" Your files were kept; send \"continue\" to resume.")
+                            }
+                        }
+                    },
+                )
             }
         }.onFailure { error ->
             Log.e("DshBridge", "Session failed", error)
@@ -216,6 +277,7 @@ class DshRuntimeBridge(
                 )
             }
         }
+        skillSession?.close()
         openRouterGateway?.close()
         formatGateway?.close()
         activeProcess = null
@@ -242,12 +304,14 @@ class DshRuntimeBridge(
         var sawRunning = false
         var completed = false
         var sawActivity = false
+        var sawToolActivity = false
         var shutdownSent = false
         var shutdownSentAt = 0L
         var forcedShutdown = false
         var inputClosed = false
         var discardingOversizedLine = false
         var failure = ""
+        val diagnosticLines = ArrayDeque<String>()
 
         fun send(method: String, id: Int, params: JSONObject? = null) {
             val frame = JSONObject()
@@ -323,12 +387,14 @@ class DshRuntimeBridge(
                 }
                 is DshSdkProtocolEvent.ToolStarted -> {
                     sawActivity = true
+                    sawToolActivity = true
                     eventBus.emit(
                         RuntimeEvent.ToolStarted(sessionId, protocolEvent.name, protocolEvent.detail),
                     )
                 }
                 is DshSdkProtocolEvent.ToolCompleted -> {
                     sawActivity = true
+                    sawToolActivity = true
                     eventBus.emit(
                         RuntimeEvent.ToolCompleted(sessionId, protocolEvent.name, protocolEvent.summary),
                     )
@@ -386,6 +452,11 @@ class DshRuntimeBridge(
             while (newline >= 0) {
                 val line = pendingOutput.substring(0, newline).trimEnd('\r')
                 pendingOutput.delete(0, newline + 1)
+                if (line.isNotBlank() && !line.trimStart().startsWith("{")) {
+                    // Keep dsh's own non-protocol output (crash text, warnings) for the error message.
+                    diagnosticLines.addLast(line.take(200))
+                    while (diagnosticLines.size > 4) diagnosticLines.removeFirst()
+                }
                 if (line.isNotBlank() && !parser.consumeDuplicateAssistantMessage(line)) {
                     handle(parser.parseLine(line))
                 }
@@ -404,7 +475,13 @@ class DshRuntimeBridge(
             if (!parser.consumeDuplicateAssistantMessage(it)) handle(parser.parseLine(it))
         }
         closeInput()
-        return DshSdkRunResult(completed = completed, failure = failure)
+        return DshSdkRunResult(
+            completed = completed,
+            failure = failure,
+            sawActivity = sawActivity,
+            sawToolActivity = sawToolActivity,
+            diagnostic = diagnosticLines.joinToString(" | "),
+        )
     }
 
     override suspend fun respondToApproval(request: ToolRequest, approved: Boolean) {
@@ -426,46 +503,78 @@ class DshRuntimeBridge(
     }
 
     fun configureProjectRoot(projectId: String, rootPath: String) {
-        changeControl.configureProjectRoot(projectId, rootPath)
+        checkpoints.configureProjectRoot(projectId, rootPath)
     }
 
-    override suspend fun undoLastChanges(projectId: String): Boolean =
-        changeControl.undoLastChanges(projectId)
+    override suspend fun undoLastChanges(projectId: String): Boolean = withContext(Dispatchers.IO) {
+        val checkpoint = checkpoints.checkpointDir(projectId)
+        val backup = File(checkpoint, "project")
+        if (!backup.isDirectory || !File(checkpoint, "changes.json").isFile) return@withContext false
+        val workspace = checkpoints.ensureWorkspace(projectId)
+        val paths = checkpoints.readChangedPaths(projectId).filterNot(checkpoints::isInternalRuntimePath)
+        if (paths.isEmpty()) return@withContext false
+        paths.forEach { path ->
+            val target = checkpoints.safeWorkspaceFile(workspace, path)
+            val original = checkpoints.safeWorkspaceFile(backup, path)
+            if (original.isFile) {
+                target.parentFile?.mkdirs()
+                original.copyTo(target, overwrite = true)
+            } else if (target.isFile) {
+                target.delete()
+            }
+        }
+        checkpoint.deleteRecursively()
+        true
+    }
 
-    override suspend fun acceptLastChanges(projectId: String) =
-        changeControl.acceptLastChanges(projectId)
+    override suspend fun acceptLastChanges(projectId: String) {
+        withContext(Dispatchers.IO) {
+            checkpoints.checkpointDir(projectId).deleteRecursively()
+        }
+    }
 
-    override suspend fun loadPendingChanges(projectId: String): List<ChangeItem> =
-        changeControl.loadPendingChanges(projectId)
+    override suspend fun loadPendingChanges(projectId: String): List<ChangeItem> = withContext(Dispatchers.IO) {
+        val workspace = checkpoints.ensureWorkspace(projectId)
+        val paths = checkpoints.readChangedPaths(projectId).filterNot(checkpoints::isInternalRuntimePath)
+        if (paths.isEmpty()) emptyList() else checkpoints.buildChangeDetails(projectId, workspace, paths)
+    }
 
-    override suspend fun undoFileChange(projectId: String, path: String): Boolean =
-        changeControl.undoFileChange(projectId, path)
+    override suspend fun undoFileChange(projectId: String, path: String): Boolean = withContext(Dispatchers.IO) {
+        if (checkpoints.isInternalRuntimePath(path) || path !in checkpoints.readChangedPaths(projectId)) return@withContext false
+        val workspace = checkpoints.ensureWorkspace(projectId)
+        val backup = File(checkpoints.checkpointDir(projectId), "project")
+        val target = checkpoints.safeWorkspaceFile(workspace, path)
+        val original = checkpoints.safeWorkspaceFile(backup, path)
+        if (original.isFile) {
+            target.parentFile?.mkdirs()
+            original.copyTo(target, overwrite = true)
+        } else if (target.isFile) {
+            target.delete()
+        }
+        checkpoints.removeChangedPath(projectId, path)
+        true
+    }
 
-    override suspend fun acceptFileChange(projectId: String, path: String): Boolean =
-        changeControl.acceptFileChange(projectId, path)
-
+    override suspend fun acceptFileChange(projectId: String, path: String): Boolean = withContext(Dispatchers.IO) {
+        if (checkpoints.isInternalRuntimePath(path) || path !in checkpoints.readChangedPaths(projectId)) return@withContext false
+        val workspace = checkpoints.ensureWorkspace(projectId)
+        val backup = File(checkpoints.checkpointDir(projectId), "project")
+        val current = checkpoints.safeWorkspaceFile(workspace, path)
+        val baseline = checkpoints.safeWorkspaceFile(backup, path)
+        if (current.isFile) {
+            baseline.parentFile?.mkdirs()
+            current.copyTo(baseline, overwrite = true)
+        } else if (baseline.isFile) {
+            baseline.delete()
+        }
+        checkpoints.removeChangedPath(projectId, path)
+        true
+    }
 
     private fun writeDshSettings(rootfs: File, route: DshRoute, provider: ProviderProfile) {
         val home = File(rootfs, DSH_HOME_GUEST_PATH.removePrefix("/")).apply { mkdirs() }
-        val body = buildString {
-            appendLine("agent-default-model:")
-            appendLine("  provider: ${route.name}")
-            appendLine("  model: ${yamlQuote(provider.model.ifBlank { route.defaultModel })}")
-            if (route.custom != null) {
-                appendLine("llm-pi-ai:")
-                appendLine("  providers:")
-                appendLine("    ${route.name}:")
-                appendLine("      apiKeyEnv: ${route.keyEnv}")
-                appendLine("      api: ${route.custom.api}")
-                appendLine("      baseURL: ${yamlQuote(route.custom.baseUrl)}")
-                appendLine("      models:")
-                appendLine("        - id: ${yamlQuote(provider.model.ifBlank { route.defaultModel })}")
-            }
-        }
-        File(home, "settings.yaml").writeText(body)
+        File(home, "settings.yaml").writeText(buildDshSettings(route, provider))
     }
-
-    private fun yamlQuote(value: String): String = "'${value.replace("'", "''")}'"
 
     private suspend fun emitReasoningSummary(
         sessionId: String,
@@ -480,7 +589,9 @@ class DshRuntimeBridge(
         // any text work so a long-running agent cannot repeatedly scan a multi-MB string.
         if (!force && now - lastThinkingUpdateAt < 400) return
         val summary = compactDshText(text, MAX_DSH_REASONING_BUFFER, MAX_DSH_REASONING_SUMMARY)
-        if (summary.isBlank()) return
+        // Always deliver the frame that opens or closes a block, even before any visible text:
+        // without the opening frame the UI ignored every later update of that block (#88).
+        if (summary.isBlank() && !startsNewBlock && !isFinal) return
         lastThinkingUpdateAt = now
         eventBus.emit(
             RuntimeEvent.ReasoningSummary(
@@ -689,7 +800,32 @@ class DshRuntimeBridge(
     }
 }
 
-private data class DshSdkRunResult(val completed: Boolean, val failure: String)
+internal data class DshSdkRunResult(
+    val completed: Boolean,
+    val failure: String,
+    val sawActivity: Boolean = false,
+    val sawToolActivity: Boolean = false,
+    val diagnostic: String = "",
+)
+
+internal const val MAX_DSH_AUTO_CONTINUES = 3
+private const val DSH_AUTO_CONTINUE_DELAY_MS = 2_000L
+
+/** dsh's own per-read idle limit is five minutes; long reasoning on slow links outlived it (#89). */
+internal const val DSH_STREAM_IDLE_TIMEOUT_MS = 30 * 60_000L
+
+/** A new process cannot know which tool actions a previous process already performed. */
+internal fun shouldAutoContinueDsh(result: DshSdkRunResult, userStopped: Boolean, continuesSoFar: Int): Boolean =
+    !userStopped && !result.completed && result.failure.isBlank() && result.sawActivity &&
+        !result.sawToolActivity && continuesSoFar < MAX_DSH_AUTO_CONTINUES
+
+internal fun dshContinuationPrompt(originalPrompt: String): String = buildString {
+    appendLine("Your previous run on this task stopped unexpectedly before you finished.")
+    appendLine("Continue the same task from where it stopped. First check the current state of the files in the workspace so you do not redo or duplicate finished work, then complete the remaining steps.")
+    appendLine()
+    appendLine("The original request was:")
+    append(originalPrompt)
+}
 
 /** dsh provider route resolved from our saved provider profile. */
 internal data class DshRoute(
@@ -697,9 +833,65 @@ internal data class DshRoute(
     val keyEnv: String,
     val defaultModel: String,
     val custom: DshCustomRoute? = null,
+    val headers: Map<String, String> = emptyMap(),
 )
 
 internal data class DshCustomRoute(val api: String, val baseUrl: String)
+
+/** `ses_` + alphanumerics, as OpenCode Go expects. */
+internal fun openCodeGoSessionId(sessionId: String): String =
+    "ses_" + sessionId.filter(Char::isLetterOrDigit)
+
+/**
+ * Adds the OpenCode Go session header when this route reaches Go, either through the
+ * dedicated kind or through a Custom profile pointed at the same fixed endpoint.
+ * The id must stay stable across turns so Go can keep routing and prompt caching warm.
+ */
+internal fun withOpenCodeGoSession(
+    route: DshRoute,
+    provider: ProviderProfile,
+    conversationId: String,
+): DshRoute {
+    val reachesGo = provider.kind == ProviderKind.OPENCODE_GO ||
+        com.jarves.mh.network.isOpenCodeGoEndpoint(route.custom?.baseUrl.orEmpty())
+    if (!reachesGo) return route
+    return route.copy(
+        headers = route.headers + ("x-opencode-session" to openCodeGoSessionId(conversationId)),
+    )
+}
+
+/** Pure settings.yaml body so the dsh contract can be tested without a rootfs. */
+internal fun buildDshSettings(route: DshRoute, provider: ProviderProfile): String {
+    val model = provider.model.ifBlank { route.defaultModel }
+    return buildString {
+        appendLine("agent-default-model:")
+        appendLine("  provider: ${route.name}")
+        appendLine("  model: ${dshYamlQuote(model)}")
+        if (route.custom == null && route.name == "deepseek-official") {
+            appendLine("llm-deepseek:")
+            appendLine("  streamIdleTimeoutMs: $DSH_STREAM_IDLE_TIMEOUT_MS")
+        }
+        if (route.custom != null) {
+            appendLine("llm-pi-ai:")
+            appendLine("  providers:")
+            appendLine("    ${route.name}:")
+            appendLine("      apiKeyEnv: ${route.keyEnv}")
+            appendLine("      api: ${route.custom.api}")
+            appendLine("      baseURL: ${dshYamlQuote(route.custom.baseUrl)}")
+            appendLine("      streamIdleTimeoutMs: $DSH_STREAM_IDLE_TIMEOUT_MS")
+            if (route.headers.isNotEmpty()) {
+                appendLine("      headers:")
+                route.headers.toSortedMap().forEach { (name, value) ->
+                    appendLine("        $name: ${dshYamlQuote(value)}")
+                }
+            }
+            appendLine("      models:")
+            appendLine("        - id: ${dshYamlQuote(model)}")
+        }
+    }
+}
+
+private fun dshYamlQuote(value: String): String = "'${value.replace("'", "''")}'"
 
 internal object DshRouteMapper {
     fun forProfile(profile: ProviderProfile): DshRoute {
@@ -722,15 +914,6 @@ internal object DshRouteMapper {
                 defaultModel = model,
                 custom = DshCustomRoute("anthropic-messages", profile.resolvedBaseUrl),
             )
-            ProviderKind.FREE_MODELS -> DshRoute(
-                name = "mh-free-models",
-                keyEnv = DshRuntimeBridge.FALLBACK_KEY_ENV,
-                defaultModel = model.ifBlank { FreeModelCatalog.DEFAULT_ID },
-                custom = DshCustomRoute(
-                    "openai-completions",
-                    FreeModelCatalog.baseUrlFor(model.ifBlank { FreeModelCatalog.DEFAULT_ID }),
-                ),
-            )
             ProviderKind.KIMI -> DshRoute(
                 name = "mh-kimi",
                 keyEnv = DshRuntimeBridge.FALLBACK_KEY_ENV,
@@ -743,6 +926,29 @@ internal object DshRouteMapper {
                 defaultModel = model,
                 custom = DshCustomRoute("openai-responses", profile.resolvedBaseUrl),
             )
+            // [FORK-START: fork-providers]
+            ProviderKind.FREE_MODELS -> DshRoute(
+                name = "mh-free-models",
+                keyEnv = DshRuntimeBridge.FALLBACK_KEY_ENV,
+                defaultModel = model.ifBlank { FreeModelCatalog.DEFAULT_ID },
+                custom = DshCustomRoute(
+                    "openai-completions",
+                    FreeModelCatalog.baseUrlFor(model.ifBlank { FreeModelCatalog.DEFAULT_ID }),
+                ),
+            )
+            ProviderKind.NINE_ROUTER -> DshRoute(
+                name = "mh-9router",
+                keyEnv = DshRuntimeBridge.FALLBACK_KEY_ENV,
+                defaultModel = model,
+                custom = DshCustomRoute("openai-completions", profile.resolvedBaseUrl),
+            )
+            // [FORK-END: fork-providers]
+            ProviderKind.OPENCODE_GO -> DshRoute(
+                name = "opencode-go",
+                keyEnv = DshRuntimeBridge.FALLBACK_KEY_ENV,
+                defaultModel = model,
+                custom = DshCustomRoute("anthropic-messages", profile.resolvedBaseUrl),
+            )
             ProviderKind.NVIDIA_NIM -> DshRoute(
                 name = "nvidia-nim",
                 keyEnv = DshRuntimeBridge.FALLBACK_KEY_ENV,
@@ -754,12 +960,6 @@ internal object DshRouteMapper {
                 keyEnv = DshRuntimeBridge.FALLBACK_KEY_ENV,
                 defaultModel = model,
                 custom = DshCustomRoute(profile.dshApi.ifBlank { "anthropic-messages" }, profile.resolvedBaseUrl),
-            )
-            ProviderKind.NINE_ROUTER -> DshRoute(
-                name = "mh-9router",
-                keyEnv = DshRuntimeBridge.FALLBACK_KEY_ENV,
-                defaultModel = model,
-                custom = DshCustomRoute("openai-completions", profile.resolvedBaseUrl),
             )
             ProviderKind.CLAUDE -> throw IllegalArgumentException("Claude subscription login is not supported by DeepSeek Harness")
         }

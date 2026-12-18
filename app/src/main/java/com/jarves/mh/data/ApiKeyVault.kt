@@ -14,8 +14,9 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 class ApiKeyVault(context: Context) {
+    // [FORK-START: key-pool-limit]
     companion object { const val MAX_KEYS = 20 }
-
+    // [FORK-END: key-pool-limit]
     private val preferences = context.getSharedPreferences("pocket_secrets", Context.MODE_PRIVATE)
     private val alias = "pocket-provider-key"
 
@@ -35,7 +36,9 @@ class ApiKeyVault(context: Context) {
     fun add(providerId: String, name: String, secret: String): ApiKeyInfo {
         require(secret.isNotBlank()) { "API key cannot be empty" }
         val entries = ensurePool(providerId).toMutableList()
+        // [FORK-START: key-pool-limit]
         require(entries.size < MAX_KEYS) { "At most $MAX_KEYS API keys per provider." }
+        // [FORK-END: key-pool-limit]
         val entry = ApiKeyInfo(
             id = UUID.randomUUID().toString(),
             name = name.trim().ifBlank { "API key ${entries.size + 1}" }.take(60),
@@ -80,6 +83,7 @@ class ApiKeyVault(context: Context) {
         }
     }
 
+    // [FORK-START: clear-provider]
     /** Remove every key for [providerId] and the pool metadata. */
     @Synchronized
     fun clearProvider(providerId: String) {
@@ -91,6 +95,7 @@ class ApiKeyVault(context: Context) {
             .remove(activeKey(providerId))
             .apply()
     }
+    // [FORK-END: clear-provider]
 
     /** Decrypted copy of every saved key, grouped by provider, for password-protected backups. */
     @Synchronized
@@ -192,7 +197,9 @@ class ApiKeyVault(context: Context) {
         if (!preferences.contains("$providerId.value")) return emptyList()
         val legacySecret = getEncrypted(providerId) ?: return emptyList()
         val legacy = ApiKeyInfo("legacy", "Primary", true)
-        putEncrypted(secretKey(providerId, legacy.id), legacySecret)
+        // A Keystore failure here runs during app start-up; never let it crash the app (#85).
+        runCatching { putEncrypted(secretKey(providerId, legacy.id), legacySecret) }
+            .onFailure { return emptyList() }
         savePool(providerId, listOf(legacy))
         setActiveId(providerId, legacy.id)
         return listOf(legacy)

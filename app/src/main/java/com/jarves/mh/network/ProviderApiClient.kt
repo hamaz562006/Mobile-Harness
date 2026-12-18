@@ -12,6 +12,7 @@ import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+// [FORK-START: model-meta]
 data class DiscoveredModel(
     val id: String,
     val displayName: String = id,
@@ -25,6 +26,7 @@ data class DiscoveredModel(
     val supportsTools: Boolean? = null,
     val supportsImages: Boolean? = null,
 )
+// [FORK-END: model-meta]
 
 sealed interface ModelDiscoveryResult {
     data class Success(val models: List<DiscoveredModel>, val endpoint: String) : ModelDiscoveryResult
@@ -52,6 +54,7 @@ class ProviderApiClient(private val context: Context? = null) {
         baseUrl: String,
         apiKey: String,
         protocol: ProviderProtocol,
+        customHeaders: Map<String, String> = emptyMap(),
     ): ModelDiscoveryResult = withContext(Dispatchers.IO) {
         if (baseUrl.isBlank()) {
             return@withContext ModelDiscoveryResult.Failure(text(R.string.rt_api_enter_base_url, "Enter a base URL first."))
@@ -69,7 +72,7 @@ class ProviderApiClient(private val context: Context? = null) {
             // not reduce discovery to the models allowed by that key's preferences.
             // The saved key is still used for validation and all inference requests.
             val discoveryKey = if (isOpenRouterCatalogEndpoint(endpoint)) "" else apiKey
-            val response = request(endpoint, "GET", discoveryKey, protocol = protocol)
+            val response = request(endpoint, "GET", discoveryKey, protocol = protocol, customHeaders = customHeaders)
             when {
                 response.code == 401 || response.code == 403 -> {
                     authError = true
@@ -121,6 +124,7 @@ class ProviderApiClient(private val context: Context? = null) {
         discoveredModels: List<DiscoveredModel>,
         openRouterProviderOrder: String = "",
         openRouterAllowFallbacks: Boolean = true,
+        customHeaders: Map<String, String> = emptyMap(),
     ): ConnectionValidation = withContext(Dispatchers.IO) {
         if (baseUrl.isBlank() || model.isBlank()) {
             return@withContext ConnectionValidation.Failure(text(R.string.rt_api_required_fields, "Base URL, model, and API key are required."))
@@ -130,7 +134,7 @@ class ProviderApiClient(private val context: Context? = null) {
         // Gateways may need to cold-start a model before returning the first token.
         // A ten-second validation timeout produced false "network" failures even
         // though discovery and the endpoint itself were healthy.
-        val response = request(endpoint, "POST", apiKey, body, protocol, connectTimeoutMs = 12_000, readTimeoutMs = 45_000)
+        val response = request(endpoint, "POST", apiKey, body, protocol, readTimeoutMs = 45_000, customHeaders = customHeaders)
         when {
             response.code in 200..299 -> ConnectionValidation.Success(text(R.string.rt_api_connection_verified, "Connection verified."))
             response.code == 401 || response.code == 403 -> ConnectionValidation.Failure(
@@ -187,6 +191,7 @@ class ProviderApiClient(private val context: Context? = null) {
         protocol: ProviderProtocol,
         connectTimeoutMs: Int = 12_000,
         readTimeoutMs: Int = 20_000,
+        customHeaders: Map<String, String> = emptyMap(),
     ): HttpResult {
         if (!LocalNetwork.isPlainHttpAllowed(endpoint)) {
             return HttpResult(0, "", text(R.string.rt_api_http_public, "Plain http:// is only allowed for local network addresses. Use https:// for this server."))
@@ -206,9 +211,17 @@ class ProviderApiClient(private val context: Context? = null) {
                     setRequestProperty("User-Agent", "opencode/1.18.20")
                     setRequestProperty("x-session-id", "session-${UUID.randomUUID()}")
                 }
-                if (apiKey.isNotBlank() && protocol != ProviderProtocol.OPENROUTER && protocol != ProviderProtocol.OPENAI_CHAT && protocol != ProviderProtocol.OPENAI_RESPONSES) {
-                    setRequestProperty("x-api-key", apiKey)
+                openCodeGoHeaders(endpoint, "ses_${UUID.randomUUID().toString().replace("-", "")}")
+                    .forEach { (name, value) -> setRequestProperty(name, value) }
+                if (protocol != ProviderProtocol.OPENROUTER && protocol != ProviderProtocol.OPENAI_CHAT &&
+                    protocol != ProviderProtocol.OPENAI_RESPONSES
+                ) {
                     setRequestProperty("anthropic-version", "2023-06-01")
+                    if (apiKey.isNotBlank()) setRequestProperty("x-api-key", apiKey)
+                }
+                if (customHeaders.isNotEmpty()) {
+                    instanceFollowRedirects = false
+                    customHeaders.forEach(::setRequestProperty)
                 }
                 if (body != null) doOutput = true
             }
@@ -230,7 +243,7 @@ class ProviderApiClient(private val context: Context? = null) {
         }.getOrElse { HttpResult(0, "", it.message ?: text(R.string.rt_api_network_failed, "Network connection failed")) }
     }
 
-    private fun modelEndpoints(baseUrl: String, protocol: ProviderProtocol): List<String> {
+    internal fun modelEndpoints(baseUrl: String, protocol: ProviderProtocol): List<String> {
         val base = baseUrl.trim().trimEnd('/')
         val withoutAnthropic = base.removeSuffix("/anthropic")
         val candidates = when (protocol) {
@@ -241,7 +254,7 @@ class ProviderApiClient(private val context: Context? = null) {
         return candidates.distinct()
     }
 
-    private fun messagesEndpoint(baseUrl: String, protocol: ProviderProtocol): String {
+    internal fun messagesEndpoint(baseUrl: String, protocol: ProviderProtocol): String {
         val base = baseUrl.trim().trimEnd('/')
         return when (protocol) {
             ProviderProtocol.OPENROUTER -> "$base/v1/messages"
@@ -313,7 +326,7 @@ class ProviderApiClient(private val context: Context? = null) {
         else -> text(R.string.rt_api_http_error, "The provider returned HTTP $code. Check the URL and account access.", code)
     }
 
-    private fun providerErrorMessage(body: String): String? {
+    internal fun providerErrorMessage(body: String): String? {
         if (body.isBlank()) return null
         val extracted = runCatching {
             val root = JSONObject(body)
@@ -327,6 +340,7 @@ class ProviderApiClient(private val context: Context? = null) {
         return extracted
             .replace(Regex("(?i)bearer\\s+\\S+"), "Bearer ••••")
             .replace(Regex("(?i)sk-[a-z0-9_-]{8,}"), "sk-••••")
+            .replace(Regex("(?i)oc_sk_[a-z0-9_-]{8,}"), "oc_sk_••••")
             .replace(Regex("\\s+"), " ")
             .trim()
             .take(280)
@@ -367,63 +381,12 @@ object ModelResponseParser {
                         if (id.isNotBlank()) {
                             val label = item.optString("display_name").ifBlank { item.optString("displayName") }.ifBlank { id }
                             val pricing = item.optJSONObject("pricing")
-                            val free = item.optBoolean("isFree", false) ||
-                                id.endsWith(":free", ignoreCase = true) ||
-                                id.contains("/free", ignoreCase = true) ||
-                                pricing?.let {
-                                    listOf("prompt", "completion", "request").all { field ->
-                                        it.optString(field, "0").toDoubleOrNull() == 0.0
-                                    }
-                                } == true
-                            val ctx = sequenceOf(
-                                item.optLong("context_length", 0L),
-                                item.optLong("max_context_length", 0L),
-                                item.optJSONObject("architecture")?.optLong("context_length", 0L) ?: 0L,
-                            ).firstOrNull { it > 0L }
-                            val params = item.optJSONArray("supported_parameters")
-                            var tools: Boolean? = null
-                            var thinking: Boolean? = null
-                            var images: Boolean? = null
-                            if (params != null) {
-                                val names = buildSet {
-                                    for (i in 0 until params.length()) {
-                                        params.optString(i)?.takeIf { it.isNotBlank() }?.let { add(it.lowercase()) }
-                                    }
+                            val free = id.endsWith(":free", ignoreCase = true) || pricing?.let {
+                                listOf("prompt", "completion", "request").all { field ->
+                                    it.optString(field, "0").toDoubleOrNull() == 0.0
                                 }
-                                tools = "tools" in names || "tool_choice" in names || "functions" in names
-                                thinking = "reasoning" in names || "thinking" in names || "include_reasoning" in names
-                                images = "image" in names || "vision" in names || "image_url" in names
-                            }
-                            if (item.has("supports_tools")) tools = item.optBoolean("supports_tools")
-                            if (item.has("supports_reasoning") || item.has("reasoning")) {
-                                thinking = item.optBoolean("supports_reasoning", item.optBoolean("reasoning", false))
-                            }
-                            val modality = item.optString("modality", item.optJSONObject("architecture")?.optString("modality").orEmpty())
-                            if (modality.contains("image", ignoreCase = true) || modality.contains("vision", ignoreCase = true)) {
-                                images = true
-                            }
-                            val owned = item.optString("owned_by").ifBlank {
-                                item.optString("ownedBy")
-                            }.ifBlank {
-                                item.optString("provider")
-                            }.ifBlank {
-                                item.optJSONObject("provider")?.optString("name").orEmpty()
-                            }.ifBlank {
-                                // 9Router-style ids: "ocz/big-pickle" → prefix as provider hint
-                                id.substringBefore('/', missingDelimiterValue = "").takeIf { it.isNotBlank() && it != id }.orEmpty()
-                            }.ifBlank { null }
-                            add(
-                                DiscoveredModel(
-                                    id = id,
-                                    displayName = label,
-                                    isFree = free,
-                                    ownedBy = owned,
-                                    contextTokens = ctx,
-                                    supportsThinking = thinking,
-                                    supportsTools = tools,
-                                    supportsImages = images,
-                                ),
-                            )
+                            } == true
+                            add(DiscoveredModel(id, label, free))
                         }
                     }
                 }
@@ -431,3 +394,21 @@ object ModelResponseParser {
         }.distinctBy { it.id }.sortedWith(compareByDescending<DiscoveredModel> { it.isFree }.thenBy { it.displayName.lowercase() })
     }.getOrDefault(emptyList())
 }
+
+/** OpenCode Go lives under /inference/go/; OpenCode Zen shares the host but not this path. */
+internal fun isOpenCodeGoEndpoint(endpoint: String): Boolean =
+    endpoint.startsWith("https://opencode.ai/inference/go/", ignoreCase = true)
+
+/**
+ * OpenCode Go requires a session id on every inference call. The catalog is public,
+ * but sending the same identifying headers there is harmless and keeps one code path.
+ */
+internal fun openCodeGoHeaders(endpoint: String, sessionId: String): Map<String, String> =
+    if (!isOpenCodeGoEndpoint(endpoint)) {
+        emptyMap()
+    } else {
+        mapOf(
+            "User-Agent" to "MobileHarness/${com.jarves.mh.BuildConfig.VERSION_NAME}",
+            "x-opencode-session" to sessionId,
+        )
+    }

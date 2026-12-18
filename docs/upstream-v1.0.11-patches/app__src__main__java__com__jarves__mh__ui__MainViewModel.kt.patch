@@ -1,0 +1,2409 @@
+--- artifacts/file_generation/ttl=63d/intermediate/fork/Mobile-Harness-main/app/src/main/java/com/jarves/mh/ui/MainViewModel.kt	2026-12-17 22:17:07.000000000 +0000
++++ artifacts/file_generation/ttl=63d/intermediate/upstream/Mobile-Harness-main/app/src/main/java/com/jarves/mh/ui/MainViewModel.kt	2026-11-30 11:03:11.000000000 +0000
+@@ -39,8 +39,6 @@
+ import com.jarves.mh.model.AndroidTemplate
+ import com.jarves.mh.model.ProjectChat
+ import com.jarves.mh.model.ProviderKind
+-import com.jarves.mh.model.ProviderProtocol
+-import com.jarves.mh.model.FreeModelCatalog
+ import com.jarves.mh.model.ProviderProfile
+ import com.jarves.mh.model.RuntimeEvent
+ import com.jarves.mh.model.ToolRequest
+@@ -52,17 +50,18 @@
+ import com.jarves.mh.network.ModelDiscoveryResult
+ import com.jarves.mh.network.ProviderApiClient
+ import com.jarves.mh.network.GitHubRepository
+-import com.jarves.mh.router.NineRouterManager
+ import com.jarves.mh.runtime.ClaudeRuntimeBridge
+ import com.jarves.mh.runtime.DshRuntimeBridge
+ import com.jarves.mh.runtime.AgentRegistry
+-import com.jarves.mh.runtime.AgentPlatform
+ import com.jarves.mh.runtime.AgentUpdateInfo
+ import com.jarves.mh.runtime.AntigravityAuthController
+ import com.jarves.mh.runtime.AntigravityAuthState
+ import com.jarves.mh.runtime.AntigravityAuthStatus
+ import com.jarves.mh.runtime.AntigravityRuntimeBridge
+ import com.jarves.mh.runtime.NativeSpawnProcess
++import com.jarves.mh.runtime.WorkspaceGit
++import com.jarves.mh.runtime.WorkspaceGitDiff
++import com.jarves.mh.runtime.WorkspaceGitStatus
+ import com.jarves.mh.runtime.RuntimeInstallProgress
+ import com.jarves.mh.runtime.RuntimeInstaller
+ import com.jarves.mh.runtime.RuntimeSetupController
+@@ -78,7 +77,6 @@
+ import com.jarves.mh.runtime.AndroidAction
+ import com.jarves.mh.runtime.AndroidApkInfo
+ import com.jarves.mh.runtime.AndroidBuildIssue
+-import com.jarves.mh.runtime.AndroidBuildIssueFix
+ import com.jarves.mh.runtime.AndroidBuildStage
+ import com.jarves.mh.runtime.AndroidHealthCheck
+ import com.jarves.mh.runtime.AndroidHealthFix
+@@ -93,11 +91,6 @@
+ import com.jarves.mh.runtime.diagnoseAndroidBuildFailure
+ import com.jarves.mh.runtime.findAndroidProjectRoot
+ import com.jarves.mh.runtime.findDebugApk
+-import com.jarves.mh.runtime.findDebugApks
+-import com.jarves.mh.runtime.findReleaseApks
+-import com.jarves.mh.runtime.ReleaseSigningProps
+-import com.jarves.mh.runtime.androidGradleCommand
+-import com.jarves.mh.runtime.apkModuleAndVariant
+ import com.jarves.mh.runtime.findReusableDebugApk
+ import com.jarves.mh.runtime.inferAndroidBuildStage
+ import com.jarves.mh.runtime.isDebugApkStale
+@@ -127,6 +120,8 @@
+ import kotlinx.coroutines.flow.MutableStateFlow
+ import kotlinx.coroutines.flow.StateFlow
+ import kotlinx.coroutines.flow.asStateFlow
++import kotlinx.coroutines.flow.distinctUntilChanged
++import kotlinx.coroutines.flow.map
+ import kotlinx.coroutines.flow.update
+ import kotlinx.coroutines.launch
+ import kotlinx.coroutines.withContext
+@@ -135,6 +130,12 @@
+ 
+ enum class StartupStage { CHECKING, SETUP_REQUIRED, INSTALLING, MODEL_SETUP, INITIALIZING, READY, ERROR }
+ 
++private val ANTIGRAVITY_IDLE_AUTH_STATES = setOf(
++    AntigravityAuthStatus.SIGNED_IN,
++    AntigravityAuthStatus.SIGNED_OUT,
++    AntigravityAuthStatus.ERROR,
++)
++
+ enum class ApiPingStatus { IDLE, PINGING, OK, FAILED }
+ enum class AppUpdateStatus { AVAILABLE, PERMISSION_REQUIRED, DOWNLOADING, INSTALLING, ERROR }
+ enum class GitHubAuthStatus { DISCONNECTED, STARTING, AWAITING_USER, CONNECTED, ERROR }
+@@ -238,12 +239,12 @@
+     .replace(ANSI_TERMINAL_SEQUENCE, "")
+     .filter { it == '\n' || it == '\r' || it == '\t' || it.code >= 0x20 }
+ 
+-private val ANTIGRAVITY_MODEL_EFFORT = Regex("^(.*)-(low|medium|high)$")
++private val ANTIGRAVITY_MODEL_EFFORT = Regex("^(.*)-(low|medium|high|xhigh)$")
+ 
+ private fun antigravityEffortFromModel(model: String): String? =
+     ANTIGRAVITY_MODEL_EFFORT.matchEntire(model)?.groupValues?.get(2)
+ 
+-private fun antigravityModelWithEffort(model: String, effort: String): String? {
++internal fun antigravityModelWithEffort(model: String, effort: String): String? {
+     val match = ANTIGRAVITY_MODEL_EFFORT.matchEntire(model) ?: return null
+     return "${match.groupValues[1]}-$effort"
+ }
+@@ -265,6 +266,7 @@
+     val prompt: String,
+     val history: List<ChatMessage>,
+     val provider: ProviderProfile,
++    val selectedSkill: String?,
+ )
+ 
+ data class QueuedFollowUp(
+@@ -272,6 +274,7 @@
+     val projectId: String,
+     val prompt: String,
+     val attachments: List<ChatAttachment>,
++    val selectedSkill: String? = null,
+ )
+ 
+ private data class TranscriptWrite(
+@@ -300,14 +303,7 @@
+     val initialLanguageSelected: Boolean = false,
+     val provider: ProviderProfile = ProviderProfile(ProviderKind.ANTHROPIC),
+     val activeApiKeyName: String? = null,
+-    /** Bumps when providers are added/removed so Agent UI refreshes badges. */
+-    val providerConfigEpoch: Int = 0,
+-    val releaseSigningConfigured: Boolean = false,
+-    /** When true, expand the release-signing card (user tapped Release without keys). */
+-    val showReleaseSigningPrompt: Boolean = false,
+     val themeMode: com.jarves.mh.ui.theme.AppThemeMode = com.jarves.mh.ui.theme.AppThemeMode.DARK,
+-    val accentColor: com.jarves.mh.ui.theme.AccentColor = com.jarves.mh.ui.theme.AccentColor.DEFAULT,
+-    val fallbackPolicy: com.jarves.mh.model.FallbackPolicy = com.jarves.mh.model.FallbackPolicy(),
+     val languageCode: String = "system",
+     val apiPingStatus: ApiPingStatus = ApiPingStatus.IDLE,
+     val apiPingMessage: String? = null,
+@@ -332,13 +328,19 @@
+     val projectChats: List<ProjectChat> = emptyList(),
+     val activeChatId: String? = null,
+     val workspaceFiles: List<WorkspaceEntry> = emptyList(),
++    val workspaceGitStatus: Map<String, WorkspaceGitStatus> = emptyMap(),
++    val workspaceGitDiff: WorkspaceGitDiff? = null,
+     val androidProjectDetected: Boolean = false,
++    /** The open project's workspace is a Git repository (has a .git folder). */
++    val activeProjectIsGitRepo: Boolean = false,
+     val filesLoading: Boolean = false,
+     val diagnostics: DeveloperDiagnostics = DeveloperDiagnostics(),
+     val openedFile: OpenedFileState? = null,
+     val projectExportRunning: Boolean = false,
+     val projectExportSucceededAtMillis: Long? = null,
+-    val messages: List<ChatMessage> = emptyList(),
++    val messages: List<ChatMessage> = listOf(
++        ChatMessage(fromUser = false, text = "Hi! Tell me what you want to build or change."),
++    ),
+     val pendingAttachments: List<ChatAttachment> = emptyList(),
+     val pendingApproval: ToolRequest? = null,
+     val changes: List<ChangeItem> = emptyList(),
+@@ -346,6 +348,7 @@
+     val liveProcess: List<ActivityItem> = emptyList(),
+     val liveThinking: Boolean = false,
+     val activeThinkingBlockId: Long? = null,
++    val lastFinishedThinkingBlockId: Long? = null,
+     val taskStartedAtMillis: Long? = null,
+     val taskFinishedAtMillis: Long? = null,
+     val workSegmentStartedAtMillis: Long? = null,
+@@ -401,8 +404,6 @@
+     val androidBuildAction: AndroidAction = AndroidAction.NONE,
+     val androidBuildStage: AndroidBuildStage = AndroidBuildStage.IDLE,
+     val androidBuildIssues: List<AndroidBuildIssue> = emptyList(),
+-    val androidBuildFixRunning: Boolean = false,
+-    val androidBuildFixLog: List<String> = emptyList(),
+     val androidBuildLog: String = "",
+     val androidBuildStartedAtMillis: Long? = null,
+     val androidBuildFinishedAtMillis: Long? = null,
+@@ -410,12 +411,8 @@
+     val androidBuildApkSizeBytes: Long? = null,
+     val androidBuildRecentDurationsMillis: List<Long> = emptyList(),
+     val androidApkInfo: AndroidApkInfo? = null,
+-    /** All discovered installable APKs for the active project (newest first). */
+-    val androidApkList: List<AndroidApkInfo> = emptyList(),
+     val androidHealthChecks: List<AndroidHealthCheck> = emptyList(),
+     val androidHealthRunning: Boolean = false,
+-    /** Observable trace of the last Health → Fix operation (newest last). */
+-    val healthFixLog: List<String> = emptyList(),
+     val androidLogcat: AndroidLogcatState = AndroidLogcatState(),
+     val appUpdate: AppUpdateInfo? = null,
+     val appUpdateStatus: AppUpdateStatus? = null,
+@@ -427,11 +424,6 @@
+ )
+ 
+ class MainViewModel(application: Application) : AndroidViewModel(application) {
+-    private val PRESERVED_WORKSPACE_NAMES = setOf(".pocketdev")
+-
+-    private fun defaultGreeting(): String =
+-        str(R.string.chat_welcome)
+-
+     /** Resolves a user-visible string in the language selected in the app. */
+     private fun str(@StringRes id: Int, vararg args: Any): String = AppStrings.get(getApplication(), id, *args)
+ 
+@@ -441,30 +433,11 @@
+ 
+     private val vault = ApiKeyVault(application)
+     private val preferences = AppPreferences(application)
+-    /** Shared workspace/change services used by every agent bridge. */
+-    private val agentPlatform = AgentPlatform(application)
+-    private val claudeRuntime = ClaudeRuntimeBridge(
+-        application,
+-        secretFor = { profile ->
+-            if (profile.kind == ProviderKind.FREE_MODELS) "keyless"
+-            else vault.get(profile.kind.name)
+-        },
+-        changeControl = agentPlatform.changeControl,
+-        fallbackPolicy = { _state.value.fallbackPolicy },
+-        resolveFallbackUpstream = { target -> resolveFallbackUpstream(target) },
+-    )
+-    private val dshRuntime = DshRuntimeBridge(
+-        application,
+-        secretFor = { profile ->
+-            if (profile.kind == ProviderKind.FREE_MODELS) "keyless"
+-            else vault.get(profile.kind.name)
+-        },
+-        changeControl = agentPlatform.changeControl,
+-        fallbackPolicy = { _state.value.fallbackPolicy },
+-        resolveFallbackUpstream = { target -> resolveFallbackUpstream(target) },
+-    )
++    private val claudeRuntime = ClaudeRuntimeBridge(application) { profile -> vault.get(profile.kind.name) }
++    private val dshRuntime = DshRuntimeBridge(application) { profile -> vault.get(profile.kind.name) }
+     private val installer = RuntimeInstaller(application)
+-    val nineRouter = NineRouterManager(application)
++    private val workspaceGit = WorkspaceGit(installer, application.cacheDir)
++    private var workspaceGitRefresh = 0L
+     private val antigravityRuntime = AntigravityRuntimeBridge(
+         application,
+         model = { _state.value.antigravityModel },
+@@ -475,27 +448,9 @@
+         saveConversationId = { projectId, id ->
+             _state.value.activeChatId?.let { preferences.saveAgentConversation(AgentKind.ANTIGRAVITY, projectId, it, id) }
+         },
+-        changeControl = agentPlatform.changeControl,
+     )
+     private val agentRegistry = AgentRegistry.builtIns(claudeRuntime, dshRuntime, antigravityRuntime)
+-    private fun activeRuntime(): com.jarves.mh.runtime.RuntimeBridge {
+-        val agent = _state.value.agentKind
+-        val provider = _state.value.provider
+-        // Shared feature path: Free models (and other OpenAI-compatible providers) work for every
+-        // agent — including Antigravity — via Claude/DSH drivers that host LocalFormatGateway + Fallbacks.
+-        // Antigravity's Google OAuth path stays on AntigravityRuntimeBridge when not using those providers.
+-        val sharedApi = provider.kind == ProviderKind.FREE_MODELS ||
+-            com.jarves.mh.runtime.FallbackChain.openAiCompatible(provider.kind, provider.dshApi)
+-        if (agent == AgentKind.ANTIGRAVITY && sharedApi) {
+-            val installed = _state.value.installedAgentVersions
+-            return when {
+-                installed.containsKey(AgentKind.CLAUDE_CODE) -> claudeRuntime
+-                installed.containsKey(AgentKind.DEEPSEEK_HARNESS) -> dshRuntime
+-                else -> claudeRuntime
+-            }
+-        }
+-        return agentRegistry.require(agent).runtime
+-    }
++    private fun activeRuntime(): com.jarves.mh.runtime.RuntimeBridge = agentRegistry.require(_state.value.agentKind).runtime
+     private val providerApi = ProviderApiClient(application)
+     private fun appUpdater(): AppUpdater = AppUpdater(
+         getApplication(),
+@@ -514,8 +469,6 @@
+     private var cachedRecentExitSummary: String? = null
+     private var recentExitLoadedAtElapsedMillis = 0L
+     private var pendingAndroidInstallId: String? = null
+-    /** User-selected APK path; preserved across refreshAndroidApkInfo. */
+-    private var preferredAndroidApkPath: String? = null
+     private var pendingAndroidInstallLaunch = false
+     private var androidLaunchAtMillis: Long? = null
+     @Volatile private var setupCompletionHandled: Boolean = false
+@@ -536,11 +489,16 @@
+         .takeIf(String::isNotBlank)
+         ?.let(AgentKind::fromStored)
+         ?: initialAgentKind
++    private var antigravityModelRefresh: kotlinx.coroutines.Job? = null
++    private var attemptedAntigravityUpgrade = false
+     private val antigravityAuthController = AntigravityAuthController(
+         application,
+         preferences.antigravitySignedIn,
+         preferences.antigravityAccountEmail,
+     ) { signedIn, email ->
++        if (!signedIn || preferences.antigravityAccountEmail != email.orEmpty()) {
++            preferences.clearAntigravityModelCache()
++        }
+         preferences.antigravitySignedIn = signedIn
+         preferences.antigravityAccountEmail = email.orEmpty()
+         if (!signedIn) preferences.clearAgentConversations(AgentKind.ANTIGRAVITY)
+@@ -554,7 +512,6 @@
+             agentKind = initialAgentKind,
+             primaryAgentKind = initialPrimaryAgentKind,
+             provider = preferences.loadProvider(vault, initialAgentKind),
+-            releaseSigningConfigured = preferences.hasReleaseSigning(),
+             activeApiKeyName = vault.list(preferences.loadProvider(vault, initialAgentKind).kind.name)
+                 .firstOrNull(ApiKeyInfo::isActive)?.name,
+             antigravityAuth = AntigravityAuthState(
+@@ -563,11 +520,10 @@
+                 accountEmail = preferences.antigravityAccountEmail.takeIf(String::isNotBlank),
+             ),
+             antigravityModel = preferences.antigravityModel,
++            antigravityModels = preferences.antigravityModels,
+             antigravityEffort = preferences.antigravityEffort,
+             themeMode = runCatching { com.jarves.mh.ui.theme.AppThemeMode.valueOf(preferences.themeMode.uppercase()) }
+                 .getOrDefault(com.jarves.mh.ui.theme.AppThemeMode.DARK),
+-            accentColor = com.jarves.mh.ui.theme.AccentColor.fromId(preferences.accentColor),
+-            fallbackPolicy = com.jarves.mh.model.FallbackPolicy.decode(preferences.fallbackPolicyJson),
+             languageCode = preferences.languageCode,
+             projects = preferences.loadProjects(),
+             githubAuthStatus = GitHubAuthStatus.DISCONNECTED,
+@@ -609,33 +565,14 @@
+                         launchRequested -> str(R.string.an_app_installed_no_launcher)
+                         else -> str(R.string.an_apk_installed)
+                     }
+-                    val installedPath = _state.value.androidBuildApkPath
+-                    _state.update { cur ->
+-                        val patchedList = cur.androidApkList.map { info ->
+-                            if (installedPath != null && info.path == installedPath) {
+-                                info.copy(installed = true, installedMatches = true)
+-                            } else if (event.packageName != null && info.packageName == event.packageName) {
+-                                // Same package as installed event
+-                                if (info.path == installedPath || info.path == cur.androidApkInfo?.path) {
+-                                    info.copy(installed = true, installedMatches = true)
+-                                } else {
+-                                    info.copy(installed = true)
+-                                }
+-                            } else {
+-                                info
+-                            }
+-                        }
+-                        val patchedSelected = patchedList.firstOrNull { it.path == cur.androidApkInfo?.path }
+-                            ?: cur.androidApkInfo?.copy(installed = true, installedMatches = true)
+-                        cur.copy(
++                    _state.update {
++                        it.copy(
+                             androidBuildRunning = false,
+                             androidBuildPhase = AndroidBuildPhase.SUCCEEDED,
+                             androidBuildStage = AndroidBuildStage.COMPLETE,
+                             androidBuildMessage = message,
+                             androidBuildFinishedAtMillis = System.currentTimeMillis(),
+                             toastMessage = message,
+-                            androidApkList = patchedList,
+-                            androidApkInfo = patchedSelected,
+                         )
+                     }
+                     project?.let { saveAndroidBuildRecord(it.id) }
+@@ -675,9 +612,29 @@
+                 }
+             }
+         }
++        viewModelScope.launch { dshRuntime.events.collect(::onRuntimeEvent) }
++        viewModelScope.launch { antigravityRuntime.events.collect(::onRuntimeEvent) }
+         viewModelScope.launch {
+             antigravityAuthController.state.collect { auth ->
+-                _state.update { it.copy(antigravityAuth = auth) }
++                val previous = _state.value.antigravityAuth
++                val signedIn = auth.status == AntigravityAuthStatus.SIGNED_IN
++                val accountChanged = previous.accountEmail != auth.accountEmail
++                if (!signedIn || accountChanged) antigravityModelRefresh?.cancel()
++                _state.update { current ->
++                    val updated = current.copy(antigravityAuth = auth)
++                    if (signedIn && !accountChanged && previous.status == AntigravityAuthStatus.SIGNED_IN) {
++                        updated
++                    } else {
++                        updated.copy(
++                            antigravityModelsLoading = false,
++                            antigravityModels = if (signedIn) preferences.antigravityModels else emptyList(),
++                            antigravityModel = if (signedIn) preferences.antigravityModel else "",
++                        )
++                    }
++                }
++                if (signedIn && (accountChanged || previous.status != AntigravityAuthStatus.SIGNED_IN)) {
++                    refreshAntigravityModels(quiet = true)
++                }
+                 auth.authorizationUrl?.takeIf { it != lastOpenedAntigravityAuthUrl }?.let { url ->
+                     lastOpenedAntigravityAuthUrl = url
+                     runCatching {
+@@ -690,8 +647,8 @@
+                 }
+             }
+         }
+-        if (antigravityAuthController.hasOfficialCredential() &&
+-            (!preferences.antigravitySignedIn || preferences.antigravityAccountEmail.isBlank())
++        if (!preferences.antigravitySignedIn && antigravityAuthController.hasOfficialCredential() &&
++            installer.requiredAntigravityUpdate() == null
+         ) {
+             viewModelScope.launch { antigravityAuthController.beginLogin() }
+         }
+@@ -720,30 +677,65 @@
+             _state.update { it.copy(provider = testProvider) }
+         }
+ 
+-        val loadedProjects = preferences.loadProjects()
+-        val cleanedProjects = loadedProjects.filter { project ->
+-            if (project.kind == ProjectKind.QUICK_PROJECT) {
+-                val chats = preferences.loadProjectChats(project.id)
+-                val userMessages = chats.sumOf { preferences.loadMessages(project.id, it.id).count { m -> m.fromUser } }
+-                val workspaceDir = File(application.filesDir, "workspaces/${project.id}")
+-                val userFiles = if (workspaceDir.isDirectory) {
+-                    workspaceDir.walkTopDown().filter { file ->
+-                        file.isFile && !file.name.startsWith(".claude") && file.name != ".pocket-dev-stacks.json"
+-                    }.count()
+-                } else 0
+-                val keep = userMessages > 0 || userFiles > 0
+-                if (!keep) {
+-                    workspaceDir.deleteRecursively()
+-                    terminalHistoryFile(project.id).delete()
+-                    preferences.deleteProjectChats(project.id)
++        // Remove empty quick projects in the background. Reading every transcript and walking
++        // every workspace on the main thread froze startup on a white screen for large projects (#85).
++        viewModelScope.launch(Dispatchers.IO) {
++            val removedIds = runCatching {
++                preferences.loadProjects().filter { project ->
++                    project.kind == ProjectKind.QUICK_PROJECT && isEmptyQuickProject(project.id)
++                }.map { it.id }.toSet()
++            }.getOrDefault(emptySet())
++            if (removedIds.isEmpty()) return@launch
++            withContext(Dispatchers.Main) {
++                val openIds = setOfNotNull(_state.value.activeProject?.id)
++                val toRemove = removedIds - openIds
++                if (toRemove.isEmpty()) return@withContext
++                _state.update { current -> current.copy(projects = current.projects.filterNot { it.id in toRemove }) }
++                preferences.saveProjects(_state.value.projects)
++                withContext(Dispatchers.IO) {
++                    toRemove.forEach { id ->
++                        File(application.filesDir, "workspaces/$id").deleteRecursively()
++                        terminalHistoryFile(id).delete()
++                        preferences.deleteProjectChats(id)
++                    }
+                 }
+-                keep
+-            } else true
++            }
+         }
+-        if (cleanedProjects.size != loadedProjects.size) {
+-            preferences.saveProjects(cleanedProjects)
+-            _state.update { it.copy(projects = cleanedProjects) }
++    }
++
++    init {
++        viewModelScope.launch {
++            _state.map { current ->
++                current.startupStage == StartupStage.READY &&
++                    current.agentKind == AgentKind.ANTIGRAVITY &&
++                    current.agentInstalling == null && current.agentUpdating == null &&
++                    !current.agentUpdatesChecking && !current.isRunning &&
++                    current.apiPingStatus != ApiPingStatus.PINGING &&
++                    current.antigravityAuth.status in ANTIGRAVITY_IDLE_AUTH_STATES
++            }.distinctUntilChanged().collect { eligible ->
++                if (eligible && !attemptedAntigravityUpgrade) {
++                    attemptedAntigravityUpgrade = true
++                    installer.requiredAntigravityUpdate()?.let { update ->
++                        _state.update { it.copy(agentUpdates = it.agentUpdates + (AgentKind.ANTIGRAVITY to update)) }
++                        updateAgent(AgentKind.ANTIGRAVITY)
++                    }
++                }
++            }
+         }
++        viewModelScope.launch {
++            delay(3_000)
++            refreshAntigravityModelsIfStale()
++        }
++    }
++
++    /** Cheap check: stops at the first chat transcript or user file instead of scanning everything. */
++    private fun isEmptyQuickProject(projectId: String): Boolean {
++        if (preferences.hasChatContent(projectId)) return false
++        val workspaceDir = File(getApplication<Application>().filesDir, "workspaces/$projectId")
++        if (!workspaceDir.isDirectory) return true
++        return workspaceDir.walkTopDown().none { file ->
++                file.isFile && !file.name.startsWith(".claude") && file.name != ".pocket-dev-stacks.json"
++            }
+     }
+ 
+     val state: StateFlow<AppUiState> = _state.asStateFlow()
+@@ -880,6 +872,34 @@
+         _state.update { it.copy(projectTerminalCwd = projectGuestRoot(project)) }
+     }
+ 
++    /**
++     * Stages everything, commits with [message] and pushes the current branch (#57, #79).
++     * Runs in the project terminal so the user sees git's own output. Uses the GitHub account
++     * connected in Settings (through gh's credential helper) when there is one.
++     */
++    fun commitAndPushProject(message: String) {
++        val project = _state.value.activeProject ?: return
++        if (_state.value.projectTerminalRunning || _state.value.androidBuildRunning || _state.value.isRunning) return
++        val commitMessage = message.trim().ifBlank { str(R.string.git_default_commit_message) }
++        val scriptPath = "/tmp/mobile-harness-git-push.sh"
++        val written = runCatching {
++            val hostScript = File(installer.installedRuntime().rootfs, scriptPath.removePrefix("/"))
++            hostScript.parentFile?.mkdirs()
++            hostScript.writeText(gitCommitAndPushScript(commitMessage, RuntimeInstaller.GITHUB_CLI_GUEST_PATH))
++        }.isSuccess
++        if (!written) {
++            _state.update { it.copy(toastMessage = str(R.string.vm_linux_not_ready)) }
++            return
++        }
++        _state.update { it.copy(projectTerminalCwd = projectGuestRoot(project), toastMessage = str(R.string.git_push_started)) }
++        // Git moves received objects out of quarantine, so they must be real hard links.
++        runProjectTerminalCommand("bash $scriptPath", emulateHardLinks = false) { exitCode ->
++            _state.update {
++                it.copy(toastMessage = if (exitCode == 0) str(R.string.git_push_done) else str(R.string.git_push_failed))
++            }
++        }
++    }
++
+     fun confirmProjectTerminalCommand() {
+         val command = _state.value.pendingTerminalCommand ?: return
+         _state.update { it.copy(pendingTerminalCommand = null) }
+@@ -890,7 +910,11 @@
+         _state.update { it.copy(pendingTerminalCommand = null) }
+     }
+ 
+-    private fun runProjectTerminalCommand(command: String) {
++    private fun runProjectTerminalCommand(
++        command: String,
++        emulateHardLinks: Boolean = true,
++        onFinished: ((Int) -> Unit)? = null,
++    ) {
+         val project = _state.value.activeProject ?: return
+         if (_state.value.projectTerminalRunning || _state.value.androidBuildRunning) return
+         val startingCwd = _state.value.projectTerminalCwd
+@@ -909,7 +933,7 @@
+         }
+         viewModelScope.launch {
+             val result = withContext(Dispatchers.IO) {
+-                runCatching { runProjectTerminalProcess(project.id, command, startingCwd) }
++                runCatching { runProjectTerminalProcess(project.id, command, startingCwd, emulateHardLinks) }
+                     .getOrElse { error ->
+                         ProjectTerminalResult(
+                             output = str(R.string.vm_terminal_error, error.message ?: error::class.java.simpleName),
+@@ -942,6 +966,7 @@
+             projectTerminalProcess = null
+             projectTerminalProjectId = null
+             projectTerminalStopRequested = false
++            onFinished?.invoke(result.exitCode)
+         }
+     }
+ 
+@@ -1106,7 +1131,12 @@
+             .also { cachedRecentExitSummary = it }
+     }
+ 
+-    private fun runProjectTerminalProcess(projectId: String, command: String, cwd: String): ProjectTerminalResult {
++    private fun runProjectTerminalProcess(
++        projectId: String,
++        command: String,
++        cwd: String,
++        emulateHardLinks: Boolean,
++    ): ProjectTerminalResult {
+         if (!installer.isInstalled()) return ProjectTerminalResult(str(R.string.vm_linux_not_ready), 1, cwd)
+         val installed = installer.installedRuntime()
+         val project = _state.value.projects.firstOrNull { it.id == projectId }
+@@ -1130,6 +1160,7 @@
+             environment = emptyMap(),
+             guestCommand = listOf("/usr/bin/bash", "-lc", script),
+             guestWorkspacePath = guestWorkspacePath,
++            emulateHardLinks = emulateHardLinks,
+         )
+         projectTerminalProcess = process
+         projectTerminalProjectId = projectId
+@@ -1324,18 +1355,6 @@
+                 if (!completeFromReusableApk(action, launch = false)) startAndroidGradleTask("assembleDebug", action)
+             }
+             AndroidAction.FORCE_BUILD -> startAndroidGradleTask("assembleDebug", action)
+-            AndroidAction.BUILD_RELEASE -> {
+-                if (!preferences.hasReleaseSigning()) {
+-                    _state.update {
+-                        it.copy(
+-                            toastMessage = str(R.string.an_release_signing_required),
+-                            showReleaseSigningPrompt = true,
+-                        )
+-                    }
+-                } else {
+-                    startAndroidGradleTask("assembleRelease", action)
+-                }
+-            }
+             AndroidAction.INSTALL -> installLatestAndroidApk(launch = false, action = action)
+             AndroidAction.RUN -> runLatestAndroidApk()
+             AndroidAction.BUILD_AND_RUN -> {
+@@ -1351,15 +1370,7 @@
+         val project = current.activeProject ?: return false
+         if (current.isRunning || current.projectTerminalRunning || current.androidBuildRunning) return false
+         val workspace = findAndroidProjectRoot(projectWorkspaceRoot(project)) ?: return false
+-        val selectedFile = current.androidApkInfo?.path?.let { File(it) }?.takeIf { it.isFile }
+-        // Multi-module: only the selected APK decides skip-vs-rebuild. Never fall back to
+-        // another module's "reusable" APK when the user has an explicit selection.
+-        val apk = if (selectedFile != null) {
+-            if (isDebugApkStale(workspace, selectedFile)) return false
+-            selectedFile
+-        } else {
+-            findReusableDebugApk(workspace) ?: return false
+-        }
++        val apk = findReusableDebugApk(workspace) ?: return false
+         if (launch) {
+             if (AndroidAppInstaller.openIfAlreadyInstalled(getApplication(), apk)) {
+                 androidLaunchAtMillis = System.currentTimeMillis()
+@@ -1397,9 +1408,8 @@
+ 
+     private fun runLatestAndroidApk() {
+         val project = _state.value.activeProject ?: return
+-        val selected = _state.value.androidApkInfo?.path?.let { File(it) }?.takeIf { it.isFile }
+         val root = findAndroidProjectRoot(projectWorkspaceRoot(project))
+-        val apk = selected ?: root?.let(::findDebugApk)
++        val apk = root?.let(::findDebugApk)
+         if (apk == null) {
+             _state.update { it.copy(toastMessage = str(R.string.an_build_apk_before_run)) }
+             return
+@@ -1424,18 +1434,6 @@
+     }
+ 
+     private fun installLatestAndroidApk(launch: Boolean, action: AndroidAction) {
+-        val stateNow = _state.value
+-        val selectedPath = preferredAndroidApkPath
+-            ?: stateNow.androidApkInfo?.path
+-            ?: stateNow.androidApkList.firstOrNull()?.path
+-        val fromList = selectedPath?.let { path ->
+-            stateNow.androidApkList.firstOrNull { it.path == path }
+-        }
+-        val selected = (fromList?.path ?: selectedPath)?.let { File(it) }?.takeIf { it.isFile }
+-        if (selected != null) {
+-            beginAndroidInstall(selected, launch, action)
+-            return
+-        }
+         val project = _state.value.activeProject ?: return
+         val root = findAndroidProjectRoot(projectWorkspaceRoot(project))
+         val apk = root?.let(::findDebugApk)
+@@ -1464,12 +1462,10 @@
+                 androidBuildFinishedAtMillis = null,
+                 androidBuildApkPath = apk.absolutePath,
+                 androidBuildApkSizeBytes = apk.length(),
+-                toastMessage = str(R.string.an_installing_named_apk, apk.name),
+             )
+         }
+         runCatching {
+             AndroidAppInstaller.install(getApplication(), apk, launchAfterInstall = launch, operationId = operationId)
+-            watchPendingAndroidInstall(operationId)
+         }.onFailure { error ->
+             pendingAndroidInstallId = null
+             pendingAndroidInstallLaunch = false
+@@ -1485,47 +1481,9 @@
+         }
+     }
+ 
+-    /** Poll PackageManager while INSTALLING so MIUI/OEM gaps cannot leave the UI stuck forever. */
+-    private fun watchPendingAndroidInstall(operationId: String) {
+-        viewModelScope.launch {
+-            repeat(60) {
+-                delay(3_000)
+-                if (pendingAndroidInstallId != operationId) return@launch
+-                if (_state.value.androidBuildStage != AndroidBuildStage.INSTALLING) return@launch
+-                val done = withContext(Dispatchers.IO) {
+-                    AndroidAppInstaller.pollPendingInstall(getApplication())
+-                }
+-                if (done) return@launch
+-            }
+-            if (pendingAndroidInstallId == operationId &&
+-                _state.value.androidBuildStage == AndroidBuildStage.INSTALLING
+-            ) {
+-                withContext(Dispatchers.IO) {
+-                    AndroidAppInstaller.pollPendingInstall(getApplication())
+-                }
+-            }
+-        }
+-    }
+-
+     fun cancelAndroidBuild() {
+         if (!_state.value.androidBuildRunning) return
+         androidBuildStopRequested = true
+-        val installId = pendingAndroidInstallId
+-        if (installId != null) {
+-            pendingAndroidInstallId = null
+-            pendingAndroidInstallLaunch = false
+-            AndroidAppInstaller.cancelPendingInstall(installId)
+-            _state.update {
+-                it.copy(
+-                    androidBuildRunning = false,
+-                    androidBuildPhase = AndroidBuildPhase.CANCELLED,
+-                    androidBuildStage = AndroidBuildStage.CANCELLED,
+-                    androidBuildMessage = str(R.string.an_build_cancelled),
+-                    androidBuildFinishedAtMillis = System.currentTimeMillis(),
+-                )
+-            }
+-            return
+-        }
+         _state.update {
+             it.copy(
+                 androidBuildPhase = AndroidBuildPhase.CANCELLING,
+@@ -1586,16 +1544,7 @@
+                 val workspace = findAndroidProjectRoot(projectWorkspaceRoot(project))
+                     ?: error(str(R.string.vm_no_android_project))
+                 buildWorkspace = workspace
+-                val signing = if (task.contains("assembleRelease", ignoreCase = true)) {
+-                    val store = preferences.releaseKeystorePath
+-                    val alias = preferences.releaseKeyAlias
+-                    val storePass = vault.get("android-release-store").orEmpty()
+-                    val keyPass = vault.get("android-release-key").orEmpty().ifBlank { storePass }
+-                    if (store.isNotBlank() && alias.isNotBlank() && storePass.isNotBlank() && File(store).isFile) {
+-                        ReleaseSigningProps(store, storePass, alias, keyPass)
+-                    } else null
+-                } else null
+-                val command = androidGradleCommand(workspace, task, signing)
++                val command = androidGradleCommand(workspace, task)
+                 _state.update {
+                     it.copy(
+                         androidBuildPhase = AndroidBuildPhase.BUILDING,
+@@ -1647,11 +1596,7 @@
+                 }
+                 if (task == "clean") null else {
+                     _state.update { it.copy(androidBuildStage = AndroidBuildStage.FINDING_APK, androidBuildMessage = str(R.string.an_finding_apk)) }
+-                    when (action) {
+-                        AndroidAction.BUILD_RELEASE -> findReleaseApks(workspace).firstOrNull()
+-                            ?: error(str(R.string.an_no_release_apk_found))
+-                        else -> findDebugApk(workspace) ?: error(str(R.string.an_no_debug_apk_found))
+-                    }
++                    findDebugApk(workspace) ?: error(str(R.string.an_no_debug_apk_found))
+                 }
+             }.onSuccess { apk ->
+                 val shouldInstallAndRun = apk != null && action == AndroidAction.BUILD_AND_RUN
+@@ -1680,10 +1625,7 @@
+                     refreshAndroidApkInfo()
+                 }
+                 finishAndroidBuildForegroundService(project, message, failed = false)
+-                if (shouldInstallAndRun) {
+-                        val preferred = _state.value.androidApkInfo?.path?.let { File(it) }?.takeIf { it.isFile }
+-                        beginAndroidInstall(preferred ?: apk!!, launch = true, action = action)
+-                    }
++                if (shouldInstallAndRun) beginAndroidInstall(apk!!, launch = true, action = action)
+             }.onFailure { error ->
+                 val cancelled = error is java.util.concurrent.CancellationException || androidBuildStopRequested
+                 val message = if (cancelled) str(R.string.an_build_cancelled) else error.message?.let { localizedAndroidBuildText(AppStrings.context(getApplication()), it) } ?: str(R.string.an_could_not_build_apk)
+@@ -1869,91 +1811,31 @@
+     fun refreshAndroidApkInfo() {
+         val project = _state.value.activeProject ?: return
+         viewModelScope.launch(Dispatchers.IO) {
+-            val (list, selected) = runCatching {
+-                val projectRoot = findAndroidProjectRoot(projectWorkspaceRoot(project))
+-                    ?: return@runCatching (emptyList<AndroidApkInfo>() to null)
++            val info = runCatching {
++                val projectRoot = findAndroidProjectRoot(projectWorkspaceRoot(project)) ?: return@runCatching null
++                val apk = findDebugApk(projectRoot) ?: return@runCatching null
+                 val app = getApplication<Application>()
+-                val apks = findDebugApks(projectRoot)
+-                val infos = apks.map { apk ->
+-                    @Suppress("DEPRECATION")
+-                    val archive = app.packageManager.getPackageArchiveInfo(apk.absolutePath, 0)
+-                    val packageName = archive?.packageName ?: AndroidAppInstaller.packageName(app, apk)
+-                    val (module, variant) = apkModuleAndVariant(projectRoot, apk)
+-                    AndroidApkInfo(
+-                        path = apk.absolutePath,
+-                        fileName = apk.name,
+-                        sizeBytes = apk.length(),
+-                        builtAtMillis = apk.lastModified(),
+-                        packageName = packageName,
+-                        versionName = archive?.versionName,
+-                        versionCode = archive?.let {
+-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) it.longVersionCode
+-                            else @Suppress("DEPRECATION") it.versionCode.toLong()
+-                        },
+-                        minSdk = archive?.applicationInfo?.minSdkVersion,
+-                        targetSdk = archive?.applicationInfo?.targetSdkVersion,
+-                        stale = isDebugApkStale(projectRoot, apk),
+-                        installed = packageName?.let { AndroidAppInstaller.isInstalled(app, it) } == true,
+-                        installedMatches = AndroidAppInstaller.installedMatches(app, apk),
+-                        moduleName = module,
+-                        variant = variant,
+-                    )
+-                }
+-                val preferred = preferredAndroidApkPath
+-                val previous = _state.value.androidApkInfo?.path
+-                val selectedInfo = infos.firstOrNull { it.path == preferred }
+-                    ?: infos.firstOrNull { it.path == previous }
+-                    ?: infos.firstOrNull()
+-                infos to selectedInfo
+-            }.getOrElse { emptyList<AndroidApkInfo>() to null }
+-            _state.update {
+-                it.copy(
+-                    androidApkList = list,
+-                    androidApkInfo = selected,
++                @Suppress("DEPRECATION")
++                val archive = app.packageManager.getPackageArchiveInfo(apk.absolutePath, 0)
++                val packageName = archive?.packageName ?: AndroidAppInstaller.packageName(app, apk)
++                AndroidApkInfo(
++                    path = apk.absolutePath,
++                    fileName = apk.name,
++                    sizeBytes = apk.length(),
++                    builtAtMillis = apk.lastModified(),
++                    packageName = packageName,
++                    versionName = archive?.versionName,
++                    versionCode = archive?.let {
++                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) it.longVersionCode else @Suppress("DEPRECATION") it.versionCode.toLong()
++                    },
++                    minSdk = archive?.applicationInfo?.minSdkVersion,
++                    targetSdk = archive?.applicationInfo?.targetSdkVersion,
++                    stale = isDebugApkStale(projectRoot, apk),
++                    installed = packageName?.let { AndroidAppInstaller.isInstalled(app, it) } == true,
++                    installedMatches = AndroidAppInstaller.installedMatches(app, apk),
+                 )
+-            }
+-        }
+-    }
+-
+-    fun selectAndroidApk(path: String) {
+-        val project = _state.value.activeProject ?: return
+-        preferredAndroidApkPath = path
+-        // Immediately show selection; recompute stale/installed on IO so the primary button updates.
+-        _state.value.androidApkList.firstOrNull { it.path == path }?.let { chosen ->
+-            _state.update { it.copy(androidApkInfo = chosen) }
+-        }
+-        viewModelScope.launch(Dispatchers.IO) {
+-            val projectRoot = findAndroidProjectRoot(projectWorkspaceRoot(project)) ?: return@launch
+-            val apkFile = File(path)
+-            if (!apkFile.isFile) return@launch
+-            val app = getApplication<Application>()
+-            @Suppress("DEPRECATION")
+-            val archive = app.packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0)
+-            val packageName = archive?.packageName ?: AndroidAppInstaller.packageName(app, apkFile)
+-            val (module, variant) = apkModuleAndVariant(projectRoot, apkFile)
+-            val info = AndroidApkInfo(
+-                path = apkFile.absolutePath,
+-                fileName = apkFile.name,
+-                sizeBytes = apkFile.length(),
+-                builtAtMillis = apkFile.lastModified(),
+-                packageName = packageName,
+-                versionName = archive?.versionName,
+-                versionCode = archive?.let {
+-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) it.longVersionCode
+-                    else @Suppress("DEPRECATION") it.versionCode.toLong()
+-                },
+-                minSdk = archive?.applicationInfo?.minSdkVersion,
+-                targetSdk = archive?.applicationInfo?.targetSdkVersion,
+-                stale = isDebugApkStale(projectRoot, apkFile),
+-                installed = packageName?.let { AndroidAppInstaller.isInstalled(app, it) } == true,
+-                installedMatches = AndroidAppInstaller.installedMatches(app, apkFile),
+-                moduleName = module,
+-                variant = variant,
+-            )
+-            _state.update { cur ->
+-                val list = cur.androidApkList.map { if (it.path == path) info else it }
+-                cur.copy(androidApkList = list, androidApkInfo = info)
+-            }
++            }.getOrNull()
++            _state.update { it.copy(androidApkInfo = info) }
+         }
+     }
+ 
+@@ -1999,89 +1881,7 @@
+         )
+     }
+ 
+-    
+-    fun fixAndroidBuildIssue(issue: AndroidBuildIssue) {
+-        if (issue.fixKind == AndroidBuildIssueFix.NONE) return
+-        if (_state.value.androidBuildFixRunning || _state.value.androidBuildRunning) {
+-            _state.update { it.copy(toastMessage = str(R.string.an_build_fix_busy)) }
+-            return
+-        }
+-        when (issue.fixKind) {
+-            AndroidBuildIssueFix.FETCH_LOCAL_MIRROR_ARTIFACTS -> {
+-                val coords = issue.coordinates.ifEmpty {
+-                    // Fallback: try to re-parse from detail text
+-                    Regex("""[A-Za-z0-9._-]+:[A-Za-z0-9._-]+:[A-Za-z0-9._-]+""").findAll(issue.detail).map { it.value }.toList()
+-                }
+-                if (coords.isEmpty()) {
+-                    _state.update { it.copy(toastMessage = str(R.string.an_build_fix_no_coords)) }
+-                    return
+-                }
+-                _state.update {
+-                    it.copy(
+-                        androidBuildFixRunning = true,
+-                        androidBuildFixLog = listOf(
+-                            java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date()) +
+-                                "  Fetching ${coords.size} artifact(s) into local Maven mirror…",
+-                        ),
+-                    )
+-                }
+-                viewModelScope.launch {
+-                    val result = runCatching {
+-                        withContext(Dispatchers.IO) {
+-                            installer.fetchMavenArtifactsIntoLocalMirror(coords) { msg ->
+-                                _state.update { cur ->
+-                                    cur.copy(
+-                                        androidBuildFixLog = (
+-                                            cur.androidBuildFixLog + (
+-                                                java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
+-                                                    .format(java.util.Date()) + "  " + msg
+-                                                )
+-                                            ).takeLast(40),
+-                                    )
+-                                }
+-                            }
+-                        }
+-                    }
+-                    result.onSuccess { fetch ->
+-                        val lines = fetch.messages.map {
+-                            java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date()) + "  " + it
+-                        }
+-                        val summary = when {
+-                            fetch.failed.isEmpty() -> str(R.string.an_build_fix_fetch_ok, fetch.downloaded.size)
+-                            fetch.downloaded.isEmpty() -> str(R.string.an_build_fix_fetch_failed)
+-                            else -> str(R.string.an_build_fix_fetch_partial, fetch.downloaded.size, fetch.failed.size)
+-                        }
+-                        _state.update {
+-                            it.copy(
+-                                androidBuildFixRunning = false,
+-                                androidBuildFixLog = (it.androidBuildFixLog + lines + (
+-                                    java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date()) +
+-                                        "  " + summary + " — run Build again."
+-                                    )).takeLast(50),
+-                                toastMessage = summary,
+-                            )
+-                        }
+-                    }.onFailure { error ->
+-                        _state.update {
+-                            it.copy(
+-                                androidBuildFixRunning = false,
+-                                androidBuildFixLog = (
+-                                    it.androidBuildFixLog + (
+-                                        java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date()) +
+-                                            "  FAILED: ${error.message?.take(200)}"
+-                                        )
+-                                    ).takeLast(50),
+-                                toastMessage = error.message?.take(120) ?: str(R.string.an_build_fix_fetch_failed),
+-                            )
+-                        }
+-                    }
+-                }
+-            }
+-            AndroidBuildIssueFix.NONE -> Unit
+-        }
+-    }
+-
+-fun openAndroidIssue(issue: AndroidBuildIssue) {
++    fun openAndroidIssue(issue: AndroidBuildIssue) {
+         val project = _state.value.activeProject ?: return
+         val path = issue.filePath ?: return
+         val root = projectWorkspaceRoot(project)
+@@ -2137,7 +1937,7 @@
+                     if (ok) AndroidHealthFix.NONE else AndroidHealthFix.INSTALL_TOOLS,
+                 )
+                 val compileSdk = root.walkTopDown().maxDepth(3).filter { it.isFile && it.name in setOf("build.gradle", "build.gradle.kts") }
+-                    .mapNotNull { Regex("""compileSdk(?:Version)?\s*(?:=|\s)\s*(\d+)""").find(it.readText())?.groupValues?.get(1)?.toIntOrNull() }
++                    .mapNotNull { Regex("compileSdk(?:Version)?\\s*(?:=|\\s)\\s*(\\d+)").find(it.readText())?.groupValues?.get(1)?.toIntOrNull() }
+                     .maxOrNull()
+                 val platformAvailable = compileSdk == null || File(installer.installedRuntime().rootfs, "root/android-sdk/platforms/android-$compileSdk/android.jar").isFile
+                 checks += AndroidHealthCheck(
+@@ -2181,73 +1981,10 @@
+         }
+     }
+ 
+-
+-    private fun appendHealthFixLog(line: String) {
+-        val stamped = java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.US)
+-            .format(java.util.Date()) + "  " + line
+-        _state.update { current ->
+-            current.copy(healthFixLog = (current.healthFixLog + stamped).takeLast(80))
+-        }
+-        // Also persist for inspection after process death
+-        runCatching {
+-            val file = File(getApplication<Application>().filesDir, "health-fix-last.log")
+-            file.appendText(stamped + "\n")
+-            // keep file bounded
+-            if (file.length() > 64_000L) {
+-                val tail = file.readLines().takeLast(100).joinToString("\n") + "\n"
+-                file.writeText(tail)
+-            }
+-        }
+-    }
+-
+-    private fun clearHealthFixLogFile() {
+-        runCatching {
+-            File(getApplication<Application>().filesDir, "health-fix-last.log").writeText("")
+-        }
+-        _state.update { it.copy(healthFixLog = emptyList()) }
+-    }
+-
+-    private fun platformJarPath(api: Int): File =
+-        File(installer.installedRuntime().rootfs, "root/android-sdk/platforms/android-$api/android.jar")
+-
+-    /** compileSdk values from any module under the Android project root (all projects). */
+-    private fun detectProjectCompileSdkApis(projectRoot: File?): Set<Int> {
+-        if (projectRoot == null || !projectRoot.isDirectory) return emptySet()
+-        val regex = Regex("""compileSdk(?:Version)?\s*(?:=|\s)\s*(\d+)""")
+-        return projectRoot.walkTopDown()
+-            .maxDepth(6)
+-            .filter { it.isFile && it.name in setOf("build.gradle", "build.gradle.kts") }
+-            .mapNotNull { file ->
+-                runCatching { regex.find(file.readText())?.groupValues?.get(1)?.toIntOrNull() }.getOrNull()
+-            }
+-            .filter { it in 21..36 }
+-            .toSet()
+-    }
+-
+     fun performAndroidHealthFix(fix: AndroidHealthFix) {
+         val app = getApplication<Application>()
+         when (fix) {
+             AndroidHealthFix.INSTALL_TOOLS -> {
+-                clearHealthFixLogFile()
+-                appendHealthFixLog("Fix tapped: INSTALL_TOOLS (stack + required platforms for this project)")
+-                val project = _state.value.activeProject
+-                val root = project?.let { findAndroidProjectRoot(projectWorkspaceRoot(it)) }
+-                val requiredApis = detectProjectCompileSdkApis(root)
+-                appendHealthFixLog("Project compileSdk values: ${requiredApis.ifEmpty { setOf(-1) }}")
+-                for (api in requiredApis.sorted()) {
+-                    val jar = runCatching { platformJarPath(api) }.getOrNull()
+-                    appendHealthFixLog(
+-                        "platform android-$api: " +
+-                            if (jar != null && jar.isFile) "PRESENT" else "MISSING",
+-                    )
+-                }
+-                if (_state.value.devStackInstalling != null) {
+-                    appendHealthFixLog("ABORT: tools install already running (${_state.value.devStackInstalling})")
+-                    _state.update {
+-                        it.copy(androidHealthRunning = false, toastMessage = str(R.string.an_health_fix_busy))
+-                    }
+-                    return
+-                }
+                 _state.update { current ->
+                     current.copy(
+                         androidHealthRunning = true,
+@@ -2262,66 +1999,7 @@
+                         },
+                     )
+                 }
+-                viewModelScope.launch {
+-                    val outcome = runCatching {
+-                        appendHealthFixLog("Step 1/2: ensure Android stack (SDK/Gradle/Java)…")
+-                        withContext(Dispatchers.IO) {
+-                            installer.ensureStackInstalled(DevStack.ANDROID) { progress ->
+-                                if (progress.message.isNotBlank()) {
+-                                    val last = _state.value.healthFixLog.lastOrNull().orEmpty()
+-                                    if (progress.message !in last) {
+-                                        appendHealthFixLog("stack: ${progress.message}")
+-                                    }
+-                                }
+-                            }
+-                        }
+-                        appendHealthFixLog("Step 2/2: ensure platforms for compileSdk=$requiredApis…")
+-                        if (requiredApis.isEmpty()) {
+-                            appendHealthFixLog("No compileSdk found in project; skipped platform install")
+-                            return@runCatching
+-                        }
+-                        val result = withContext(Dispatchers.IO) {
+-                            installer.ensureAndroidPlatforms(requiredApis) { progress ->
+-                                if (progress.message.isNotBlank()) {
+-                                    appendHealthFixLog("platform: ${progress.message}")
+-                                }
+-                            }
+-                        }
+-                        appendHealthFixLog(
+-                            "result present=${result.alreadyPresent} installedNow=${result.installedNow} stillMissing=${result.stillMissing}",
+-                        )
+-                        result.errors.forEach { appendHealthFixLog("error: ${it.take(500)}") }
+-                        for (api in requiredApis.sorted()) {
+-                            val ok = runCatching { platformJarPath(api).isFile }.getOrDefault(false)
+-                            appendHealthFixLog("verify android-$api: ${if (ok) "PRESENT" else "MISSING"}")
+-                        }
+-                        if (result.stillMissing.isNotEmpty()) {
+-                            error(
+-                                "Still missing platforms ${result.stillMissing}. " +
+-                                    (result.errors.lastOrNull() ?: "sdkmanager did not install them"),
+-                            )
+-                        }
+-                    }
+-                    outcome.onSuccess {
+-                        appendHealthFixLog("Fix SUCCEEDED; refreshing Health…")
+-                        _state.update {
+-                            it.copy(
+-                                androidHealthRunning = false,
+-                                toastMessage = str(R.string.an_health_fix_finished_check_log),
+-                            )
+-                        }
+-                        refreshAndroidHealth()
+-                    }.onFailure { error ->
+-                        appendHealthFixLog("Fix FAILED: ${error.message?.take(400)}")
+-                        _state.update {
+-                            it.copy(
+-                                androidHealthRunning = false,
+-                                toastMessage = str(R.string.an_health_fix_failed_check_log),
+-                            )
+-                        }
+-                        refreshAndroidHealth()
+-                    }
+-                }
++                installDevStack(DevStack.ANDROID, refreshAndroidHealthAfter = true)
+             }
+             AndroidHealthFix.OPEN_INSTALL_SETTINGS -> app.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${app.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+             AndroidHealthFix.OPEN_NETWORK_SETTINGS -> app.startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+@@ -2449,48 +2127,6 @@
+         _state.update { it.copy(themeMode = mode) }
+     }
+ 
+-    fun setAccentColor(accent: com.jarves.mh.ui.theme.AccentColor) {
+-        preferences.accentColor = accent.id
+-        _state.update { it.copy(accentColor = accent) }
+-    }
+-
+-    fun setFallbackPolicy(policy: com.jarves.mh.model.FallbackPolicy) {
+-        val next = if (policy.valid()) policy else com.jarves.mh.model.FallbackPolicy()
+-        preferences.fallbackPolicyJson = com.jarves.mh.model.FallbackPolicy.encode(next)
+-        _state.update { it.copy(fallbackPolicy = next) }
+-    }
+-
+-    /**
+-     * Resolve a Fallbacks target to an upstream the local format gateway can call.
+-     * Free models stay keyless; other providers need a saved API key.
+-     */
+-    private fun resolveFallbackUpstream(
+-        target: com.jarves.mh.model.FallbackTarget,
+-    ): com.jarves.mh.runtime.FallbackUpstream? {
+-        val kind = runCatching { ProviderKind.valueOf(target.providerId) }.getOrNull() ?: return null
+-        val model = target.model.trim()
+-        if (model.isBlank()) return null
+-        val baseUrl = when (kind) {
+-            ProviderKind.FREE_MODELS -> com.jarves.mh.model.FreeModelCatalog.baseUrlFor(model)
+-            else -> {
+-                val stored = loadProviderKind(kind)
+-                stored.baseUrl.ifBlank { kind.defaultBaseUrl }
+-            }
+-        }.trim().trimEnd('/')
+-        if (baseUrl.isBlank()) return null
+-        val key = when (kind) {
+-            ProviderKind.FREE_MODELS -> vault.get(kind.name).orEmpty().ifBlank { "keyless" }
+-            else -> vault.get(kind.name).orEmpty()
+-        }
+-        if (kind != ProviderKind.FREE_MODELS && key.isBlank()) return null
+-        return com.jarves.mh.runtime.FallbackUpstream(
+-            baseUrl = baseUrl,
+-            model = model,
+-            apiKey = key,
+-            label = "${kind.name}/$model",
+-        )
+-    }
+-
+     fun setLanguage(code: String) {
+         preferences.languageCode = code
+         _state.update { it.copy(languageCode = code) }
+@@ -2506,88 +2142,6 @@
+         _state.update { it.copy(initialLanguageSelected = false) }
+     }
+ 
+-    fun loadProviderKind(kind: ProviderKind): ProviderProfile {
+-        return preferences.loadKindProfile(_state.value.agentKind, kind, vault)
+-    }
+-
+-    fun configuredProviderKinds(): Set<ProviderKind> {
+-        val agent = _state.value.agentKind
+-        val stored = preferences.configuredProviderKinds(agent).toMutableSet()
+-        ProviderKind.entries.forEach { kind ->
+-            if (vault.contains(kind.name)) stored.add(kind)
+-        }
+-        return stored
+-    }
+-
+-    /** Fully remove provider configuration + all API keys for [kind] on the current agent. */
+-    
+-    fun saveReleaseSigning(
+-        keystorePath: String,
+-        storePassword: String,
+-        keyAlias: String,
+-        keyPassword: String,
+-    ) {
+-        val src = File(keystorePath)
+-        if (!src.isFile) {
+-            _state.update { it.copy(toastMessage = str(R.string.an_release_keystore_missing)) }
+-            return
+-        }
+-        val destDir = File(getApplication<Application>().filesDir, "release-signing").apply { mkdirs() }
+-        val dest = File(destDir, "release.keystore")
+-        src.copyTo(dest, overwrite = true)
+-        preferences.releaseKeystorePath = dest.absolutePath
+-        preferences.releaseKeyAlias = keyAlias.trim()
+-        if (storePassword.isNotBlank()) vault.put("android-release-store", storePassword)
+-        if (keyPassword.isNotBlank()) vault.put("android-release-key", keyPassword)
+-        else if (storePassword.isNotBlank()) vault.put("android-release-key", storePassword)
+-        _state.update {
+-            it.copy(
+-                toastMessage = str(R.string.an_release_signing_saved),
+-                releaseSigningConfigured = true,
+-                showReleaseSigningPrompt = false,
+-            )
+-        }
+-    }
+-
+-    fun clearReleaseSigning() {
+-        preferences.releaseKeystorePath = ""
+-        preferences.releaseKeyAlias = ""
+-        vault.clearProvider("android-release-store")
+-        vault.clearProvider("android-release-key")
+-        // also remove single-slot secrets if put() was used
+-        runCatching { vault.put("android-release-store", "") }
+-        _state.update {
+-            it.copy(
+-                releaseSigningConfigured = false,
+-                toastMessage = str(R.string.an_release_signing_cleared),
+-            )
+-        }
+-    }
+-
+-fun clearAgentProviderKind(kind: ProviderKind) {
+-        preferences.clearProviderKind(_state.value.agentKind, kind)
+-        vault.clearProvider(kind.name)
+-        val remaining = configuredProviderKinds().filter { it != kind }
+-        val nextKind = remaining.firstOrNull() ?: ProviderKind.FREE_MODELS
+-        val next = preferences.loadKindProfile(_state.value.agentKind, nextKind, vault)
+-        // saveProvider would re-add nextKind to configured; only set active pointer for FREE_MODELS lightly
+-        preferences.saveProvider(next, _state.value.agentKind)
+-        if (nextKind == ProviderKind.FREE_MODELS) {
+-            // Free models should not accumulate as a sticky "saved" paid provider.
+-            preferences.clearProviderKind(_state.value.agentKind, ProviderKind.FREE_MODELS)
+-        }
+-        _state.update {
+-            it.copy(
+-                provider = next.copy(hasSecret = nextKind != ProviderKind.FREE_MODELS && vault.contains(nextKind.name)),
+-                activeApiKeyName = vault.list(nextKind.name).firstOrNull(ApiKeyInfo::isActive)?.name,
+-                apiPingStatus = ApiPingStatus.IDLE,
+-                apiPingMessage = null,
+-                toastMessage = str(R.string.agent_provider_removed),
+-                providerConfigEpoch = it.providerConfigEpoch + 1,
+-            )
+-        }
+-    }
+-
+     fun getSavedApiKey(kind: ProviderKind): String = vault.get(kind.name).orEmpty()
+ 
+     fun getSavedApiKeys(kind: ProviderKind): List<ApiKeyInfo> = vault.list(kind.name)
+@@ -2622,38 +2176,16 @@
+         }
+     }
+ 
+-
+-    fun nineRouterInstall() = nineRouter.install()
+-    fun nineRouterCheckUpdates() = nineRouter.checkForUpdates()
+-
+-    fun nineRouterStart() = nineRouter.start()
+-    fun nineRouterStop() = nineRouter.stop()
+-    fun nineRouterConnectProvider(onResult: (Boolean, String?) -> Unit) {
+-        nineRouter.connectProvider { ok, err ->
+-            if (ok) {
+-                val key = nineRouter.lastIntegrationKey.orEmpty()
+-                if (key.isNotBlank()) {
+-                    addApiKey(ProviderKind.NINE_ROUTER, "1code-harness", key)
+-                    val profile = ProviderProfile(
+-                        kind = ProviderKind.NINE_ROUTER,
+-                        baseUrl = NineRouterManager.API,
+-                        model = ProviderKind.NINE_ROUTER.defaultModel,
+-                    )
+-                    stashProvider(profile, key)
+-                }
+-            }
+-            onResult(ok, err)
+-        }
+-    }
+-
+-    /** Maps every agent bridge to the same workspace root via the shared platform. */
++    /** Keeps both agent bridges mapped to the same workspace root; the active one is used. */
+     private fun configureBridgeRoots(projectId: String, rootPath: String) {
+-        agentPlatform.configureProjectRoot(projectId, rootPath)
++        claudeRuntime.configureProjectRoot(projectId, rootPath)
++        dshRuntime.configureProjectRoot(projectId, rootPath)
++        antigravityRuntime.configureProjectRoot(projectId, rootPath)
+     }
+ 
+     init {
+         viewModelScope.launch { RuntimeSetupController.snapshot.collect(::onSetupSnapshot) }
+-        viewModelScope.launch { agentRegistry.mergedEvents().collect(::onRuntimeEvent) }
++        viewModelScope.launch { claudeRuntime.events.collect(::onRuntimeEvent) }
+         viewModelScope.launch { bootstrap() }
+     }
+ 
+@@ -2757,7 +2289,6 @@
+                 if (setupCompletionHandled) return
+                 setupCompletionHandled = true
+                 preferences.runtimeSetupComplete = true
+-                nineRouter.refresh()
+                 viewModelScope.launch {
+                     val (installedStacks, installedAgents) = withContext(Dispatchers.IO) {
+                         installer.installedStacks() to installer.installedAgentVersions()
+@@ -2956,6 +2487,9 @@
+     }
+ 
+     fun finishOnboarding(profile: ProviderProfile, secret: String) {
++        if (_state.value.agentKind == AgentKind.CLAUDE_CODE && profile.kind == ProviderKind.CUSTOM) {
++            preferences.saveClaudeCustomHeaders(vault, profile)
++        }
+         vault.put(profile.kind.name, secret)
+         val saved = profile.copy(
+             hasSecret = secret.isNotBlank() || vault.contains(profile.kind.name),
+@@ -2999,21 +2533,6 @@
+ 
+     fun updateProvider(profile: ProviderProfile, secret: String) = finishOnboarding(profile, secret)
+ 
+-    /** Persist provider settings without re-running onboarding completion. */
+-    fun stashProvider(profile: ProviderProfile, secret: String = "") {
+-        if (secret.isNotBlank()) vault.put(profile.kind.name, secret)
+-        preferences.saveProvider(profile, _state.value.agentKind)
+-        _state.update {
+-            it.copy(
+-                provider = profile.copy(hasSecret = vault.contains(profile.kind.name)),
+-                activeApiKeyName = vault.list(profile.kind.name).firstOrNull(ApiKeyInfo::isActive)?.name,
+-                // Status is per active provider; clear until the user re-tests this kind.
+-                apiPingStatus = ApiPingStatus.IDLE,
+-                apiPingMessage = null,
+-            )
+-        }
+-    }
+-
+     fun finishBackgroundSetup() {
+         preferences.backgroundSetupComplete = true
+         _state.update { it.copy(backgroundSetupComplete = true) }
+@@ -3026,6 +2545,7 @@
+             _state.update { it.copy(toastMessage = str(R.string.vm_stop_agent_before_switching)) }
+             return
+         }
++        if (kind == AgentKind.ANTIGRAVITY) attemptedAntigravityUpgrade = false
+         val selectingInitialAgent = !preferences.runtimeSetupComplete
+         preferences.agentKind = kind.stableId
+         if (selectingInitialAgent) preferences.primaryAgentKind = kind.stableId
+@@ -3046,7 +2566,7 @@
+ 
+     /** Installs the other agent on demand (Settings) with live progress, then switches to it. */
+     fun installAgent(kind: AgentKind) {
+-        if (_state.value.agentInstalling != null) return
++        if (_state.value.agentInstalling != null || _state.value.agentUpdating != null) return
+         if (_state.value.isRunning) {
+             _state.update { it.copy(toastMessage = str(R.string.vm_stop_agent_before_switching)) }
+             return
+@@ -3132,11 +2652,19 @@
+     }
+ 
+     fun updateAgent(kind: AgentKind) {
+-        val update = _state.value.agentUpdates[kind] ?: return
+-        if (_state.value.agentUpdating != null || _state.value.agentInstalling != null || _state.value.isRunning) return
++        val current = _state.value
++        val update = current.agentUpdates[kind] ?: return
++        if (current.agentUpdating != null || current.agentInstalling != null || current.isRunning) return
++        if (kind == AgentKind.ANTIGRAVITY) {
++            if (current.antigravityAuth.status !in ANTIGRAVITY_IDLE_AUTH_STATES ||
++                (current.agentKind == kind && current.apiPingStatus == ApiPingStatus.PINGING)
++            ) return
++            antigravityModelRefresh?.cancel()
++        }
+         _state.update {
+             it.copy(
+                 agentUpdating = kind,
++                antigravityModelsLoading = if (kind == AgentKind.ANTIGRAVITY) false else it.antigravityModelsLoading,
+                 agentUpdateMessage = str(R.string.vm_preparing_version, kind.localizedTitle(getApplication()), update.latestVersion),
+                 agentUpdateProgress = 0f,
+                 agentUpdateIndeterminate = false,
+@@ -3189,11 +2717,19 @@
+                     agentUpdateBytesPerSecond = null,
+                 )
+             }
++            if (result.isSuccess && kind == AgentKind.ANTIGRAVITY) {
++                preferences.antigravityModelsRefreshedMillis = 0L
++                antigravityModelRefresh?.cancel()
++                _state.update { it.copy(antigravityModelsLoading = false) }
++                refreshAntigravityModels(quiet = true)
++            }
+         }
+     }
+ 
+     fun startAntigravityLogin() {
+-        if (_state.value.agentInstalling != null || _state.value.isRunning) return
++        if (_state.value.agentInstalling != null || _state.value.agentUpdating == AgentKind.ANTIGRAVITY ||
++            _state.value.isRunning
++        ) return
+         lastOpenedAntigravityAuthUrl = null
+         viewModelScope.launch { antigravityAuthController.beginLogin() }
+     }
+@@ -3223,7 +2759,7 @@
+     }
+ 
+     fun setAntigravityEffort(effort: String) {
+-        if (effort !in setOf("low", "medium", "high")) return
++        if (effort !in setOf("low", "medium", "high", "xhigh")) return
+         val current = _state.value
+         val matchingModel = antigravityModelWithEffort(current.antigravityModel, effort)
+             ?.takeIf { candidate -> current.antigravityModels.isEmpty() || candidate in current.antigravityModels }
+@@ -3253,10 +2789,13 @@
+         }
+     }
+ 
+-    fun refreshAntigravityModels() {
+-        if (_state.value.antigravityModelsLoading || !installer.isAgentInstalled(AgentKind.ANTIGRAVITY)) return
++    fun refreshAntigravityModels(quiet: Boolean = false) {
++        val auth = _state.value.antigravityAuth
++        if (auth.status != AntigravityAuthStatus.SIGNED_IN || _state.value.antigravityModelsLoading ||
++            _state.value.agentUpdating == AgentKind.ANTIGRAVITY || !installer.isAgentInstalled(AgentKind.ANTIGRAVITY)
++        ) return
+         _state.update { it.copy(antigravityModelsLoading = true) }
+-        viewModelScope.launch(Dispatchers.IO) {
++        antigravityModelRefresh = viewModelScope.launch(Dispatchers.IO) {
+             val result = runCatching {
+                 val runtime = installer.installedRuntime()
+                 val workspace = File(getApplication<Application>().filesDir, "workspaces/antigravity-models").apply { mkdirs() }
+@@ -3269,18 +2808,31 @@
+                     guestWorkspacePath = "/workspace/antigravity-models",
+                     emulateHardLinks = false,
+                 )
+-                while (process.isAlive) delay(50)
+-                check(process.waitFor() == 0) { str(R.string.vm_antigravity_list_models_failed) }
++                try {
++                    val finished = kotlinx.coroutines.withTimeoutOrNull(ANTIGRAVITY_MODELS_TIMEOUT_MS) {
++                        while (process.isAlive) delay(50)
++                        true
++                    } ?: false
++                    check(finished) { str(R.string.vm_antigravity_list_models_failed) }
++                } finally {
++                    if (process.isAlive) process.destroyForcibly()
++                }
++                val exitCode = process.waitFor()
+                 val output = (process as? NativeSpawnProcess)?.outputFile?.readTailText(MAX_PROCESS_OUTPUT_BYTES).orEmpty()
+-                output.lineSequence()
+-                    .map { sanitizeTerminalOutput(it).trim() }
+-                    .mapNotNull { line -> line.split(Regex("\\s+"), limit = 2).firstOrNull() }
+-                    .filter { it.matches(Regex("[a-z0-9][a-z0-9._-]+")) }
+-                    .distinct()
+-                    .toList()
++                if (com.jarves.mh.runtime.antigravitySignInCheck(output, exitCode) ==
++                    com.jarves.mh.runtime.AntigravitySignInCheck.SIGNED_OUT
++                ) {
++                    error(str(R.string.vm_antigravity_reconnect))
++                }
++                check(exitCode == 0) { str(R.string.vm_antigravity_list_models_failed) }
++                parseAntigravityModelList(output.lineSequence().map { sanitizeTerminalOutput(it) })
+                     .also { check(it.isNotEmpty()) { str(R.string.vm_antigravity_no_models) } }
+             }
+             withContext(Dispatchers.Main) {
++                val currentAuth = _state.value.antigravityAuth
++                if (!preferences.antigravitySignedIn || currentAuth.status != AntigravityAuthStatus.SIGNED_IN ||
++                    currentAuth.accountEmail != auth.accountEmail
++                ) return@withContext
+                 _state.update { current ->
+                     result.fold(
+                         onSuccess = { models ->
+@@ -3294,6 +2846,8 @@
+                             val selectedEffort = antigravityEffortFromModel(selected) ?: current.antigravityEffort
+                             preferences.antigravityModel = selected
+                             preferences.antigravityEffort = selectedEffort
++                            preferences.antigravityModels = models
++                            preferences.antigravityModelsRefreshedMillis = System.currentTimeMillis()
+                             current.copy(
+                                 antigravityModelsLoading = false,
+                                 antigravityModels = models,
+@@ -3303,7 +2857,8 @@
+                         },
+                         onFailure = { error -> current.copy(
+                             antigravityModelsLoading = false,
+-                            toastMessage = error.message ?: str(R.string.vm_antigravity_models_load_failed),
++                            toastMessage = if (quiet) current.toastMessage
++                            else error.message ?: str(R.string.vm_antigravity_models_load_failed),
+                         ) },
+                     )
+                 }
+@@ -3311,6 +2866,17 @@
+         }
+     }
+ 
++
++
++    /** Refreshes the account's Antigravity models at most once a day in the background. */
++    private fun refreshAntigravityModelsIfStale() {
++        if (!preferences.antigravitySignedIn) return
++        val age = System.currentTimeMillis() - preferences.antigravityModelsRefreshedMillis
++        if (preferences.antigravityModels.isEmpty() || age > ANTIGRAVITY_MODELS_MAX_AGE_MS) {
++            refreshAntigravityModels(quiet = true)
++        }
++    }
++
+     /** Called from the first-launch tool picker; persists the choice for setup and Settings. */
+     fun toggleDevStack(stack: DevStack) {
+         if (stack == DevStack.WEB) return
+@@ -3362,13 +2928,6 @@
+                             sampleTime = android.os.SystemClock.elapsedRealtime()
+                             latestSpeed = null
+                         }
+-                        if (refreshAndroidHealthAfter && progress.message.isNotBlank()) {
+-                            // Coalesce rapid updates: only log when message changes
+-                            val last = _state.value.healthFixLog.lastOrNull().orEmpty()
+-                            if (progress.message !in last) {
+-                                appendHealthFixLog("progress ${"%.0f".format(progress.fraction * 100)}%: ${progress.message}")
+-                            }
+-                        }
+                         _state.update { current ->
+                             current.copy(
+                                 devStackMessage = progress.message,
+@@ -3380,20 +2939,6 @@
+                     }
+                 }
+             }
+-            if (refreshAndroidHealthAfter) {
+-                appendHealthFixLog(
+-                    "installDevStack finished success=${result.isSuccess} " +
+-                        "error=${result.exceptionOrNull()?.message?.take(180)}",
+-                )
+-                for (api in listOf(34, 35, 36)) {
+-                    val jar = runCatching { platformJarPath(api) }.getOrNull()
+-                    appendHealthFixLog(
+-                        "after: platform android-$api " +
+-                            if (jar != null && jar.isFile) "PRESENT" else "MISSING",
+-                    )
+-                }
+-                appendHealthFixLog("Refreshing Health checks…")
+-            }
+             _state.update { current ->
+                 current.copy(
+                     devStackInstalling = null,
+@@ -3407,15 +2952,6 @@
+                         onFailure = { _ -> result.exceptionOrNull()?.message?.take(200) ?: str(R.string.vm_install_failed_named, stack.localizedLabel(getApplication())) },
+                     ),
+                     androidHealthRunning = if (refreshAndroidHealthAfter) false else current.androidHealthRunning,
+-                    toastMessage = if (refreshAndroidHealthAfter) {
+-                        if (result.isSuccess) str(R.string.an_health_fix_finished_check_log)
+-                        else str(R.string.an_health_fix_failed_check_log)
+-                    } else {
+-                        result.fold(
+-                            onSuccess = { str(R.string.vm_stack_tools_ready, stack.localizedLabel(getApplication())) },
+-                            onFailure = { _ -> result.exceptionOrNull()?.message?.take(200) },
+-                        )
+-                    },
+                 )
+             }
+             if (refreshAndroidHealthAfter) refreshAndroidHealth()
+@@ -3478,26 +3014,11 @@
+ 
+     suspend fun discoverModels(profile: ProviderProfile, secret: String): ModelDiscoveryResult {
+         val key = secret.ifBlank { vault.get(profile.kind.name).orEmpty() }
+-        if (profile.kind == ProviderKind.FREE_MODELS) {
+-            // AndroidHarness path: keyless Kilo catalog (isFree + tools). Offline fallback if network fails.
+-            val live = providerApi.discoverModels(
+-                FreeModelCatalog.KILO_BASE_URL,
+-                /* keyless */ "",
+-                ProviderProtocol.OPENAI_CHAT,
+-            )
+-            return when (live) {
+-                is ModelDiscoveryResult.Success -> ModelDiscoveryResult.Success(
+-                    // Keep only true free rows from Kilo; never promote the full catalog.
+-                    models = FreeModelCatalog.mergeLive(live.models),
+-                    endpoint = FreeModelCatalog.KILO_BASE_URL,
+-                )
+-                is ModelDiscoveryResult.Failure -> ModelDiscoveryResult.Success(
+-                    models = FreeModelCatalog.asDiscovered(),
+-                    endpoint = FreeModelCatalog.KILO_BASE_URL,
+-                )
+-            }
+-        }
+-        return providerApi.discoverModels(profile.baseUrl, key, providerProtocolForAgent(profile, _state.value.agentKind))
++        val headers = com.jarves.mh.model.parseCustomProviderHeaders(profile.customHeaders)
++            ?: return ModelDiscoveryResult.Failure(str(R.string.provider_custom_headers_invalid))
++        return providerApi.discoverModels(
++            profile.resolvedBaseUrl, key, providerProtocolForAgent(profile, _state.value.agentKind), headers,
++        )
+     }
+ 
+     suspend fun validateProvider(
+@@ -3505,20 +3026,18 @@
+         secret: String,
+         models: List<com.jarves.mh.network.DiscoveredModel>,
+     ): ConnectionValidation {
+-        if (profile.kind == ProviderKind.FREE_MODELS) {
+-            // Keyless Kilo/Pollinations path — no API key to check.
+-            val id = profile.model.ifBlank { FreeModelCatalog.DEFAULT_ID }
+-            return ConnectionValidation.Success("Free model ready: $id")
+-        }
+         val key = secret.ifBlank { vault.get(profile.kind.name).orEmpty() }
++        val headers = com.jarves.mh.model.parseCustomProviderHeaders(profile.customHeaders)
++            ?: return ConnectionValidation.Failure(str(R.string.provider_custom_headers_invalid))
+         return providerApi.validate(
+-            profile.baseUrl,
++            profile.resolvedBaseUrl,
+             profile.model,
+             key,
+             providerProtocolForAgent(profile, _state.value.agentKind),
+             models,
+             profile.openRouterProviderOrder,
+             profile.openRouterAllowFallbacks,
++            headers,
+         )
+     }
+ 
+@@ -3529,6 +3048,7 @@
+     private fun autoPingApi() {
+         val profile = _state.value.provider
+         if (_state.value.agentKind == AgentKind.CLAUDE_CODE && profile.kind == ProviderKind.CLAUDE) return
++        if (_state.value.agentKind == AgentKind.ANTIGRAVITY && installer.requiredAntigravityUpdate() != null) return
+         pingApi()
+     }
+ 
+@@ -3542,17 +3062,22 @@
+             testClaudeSubscription(profile)
+             return
+         }
+-        if (profile.kind != ProviderKind.FREE_MODELS &&
+-            (profile.baseUrl.isBlank() || profile.model.isBlank())
+-        ) {
+-            return
+-        }
++        if (profile.resolvedBaseUrl.isBlank() || profile.model.isBlank()) return
+         if (_state.value.apiPingStatus == ApiPingStatus.PINGING) return
+         _state.update { it.copy(apiPingStatus = ApiPingStatus.PINGING, apiPingMessage = str(R.string.vm_ping_sending)) }
+         viewModelScope.launch {
+-            // Use validateProvider so FREE_MODELS and agent-specific rules match Test connection.
+             val key = vault.get(profile.kind.name).orEmpty()
+-            when (val result = validateProvider(profile, key, emptyList())) {
++            val result = providerApi.validate(
++                profile.resolvedBaseUrl,
++                profile.model,
++                key,
++                providerProtocolForAgent(profile, _state.value.agentKind),
++                emptyList(),
++                profile.openRouterProviderOrder,
++                profile.openRouterAllowFallbacks,
++                com.jarves.mh.model.parseCustomProviderHeaders(profile.customHeaders).orEmpty(),
++            )
++            when (result) {
+                 is ConnectionValidation.Success -> _state.update {
+                     it.copy(apiPingStatus = ApiPingStatus.OK, apiPingMessage = str(R.string.vm_ping_success))
+                 }
+@@ -3586,7 +3111,7 @@
+ 
+     /** Sends a tiny hello to the agy CLI to prove it actually answers. Silent timeout inside. */
+     fun testAntigravityConnection() {
+-        if (_state.value.agentKind != AgentKind.ANTIGRAVITY) return
++        if (_state.value.agentKind != AgentKind.ANTIGRAVITY || _state.value.agentUpdating == AgentKind.ANTIGRAVITY) return
+         if (_state.value.apiPingStatus == ApiPingStatus.PINGING) return
+         if (_state.value.antigravityAuth.status != AntigravityAuthStatus.SIGNED_IN) {
+             _state.update {
+@@ -3628,6 +3153,8 @@
+     }
+ 
+     fun openProject(project: Project) {
++        workspaceGitRefresh++
++        _state.update { it.copy(workspaceGitStatus = emptyMap(), workspaceGitDiff = null) }
+         val current = _state.value
+         if (current.activeProject?.id == project.id) {
+             _state.update {
+@@ -3664,7 +3191,7 @@
+         }
+         val activeChat = chats.first()
+         val saved = preferences.loadMessages(project.id, activeChat.id)
+-        val msgs = saved.ifEmpty { listOf(ChatMessage(fromUser = false, text = defaultGreeting())) }
++        val msgs = saved.ifEmpty { listOf(ChatMessage(fromUser = false, text = "Hi! Tell me what you want to build or change.")) }
+         val androidBuild = loadAndroidBuildRecord(project.id)
+         _state.update {
+             it.copy(
+@@ -3718,6 +3245,8 @@
+     }
+ 
+     fun closeProject() {
++        workspaceGitRefresh++
++        _state.update { it.copy(workspaceGitStatus = emptyMap(), workspaceGitDiff = null) }
+         val active = _state.value.activeProject
+         persistMessages()
+         if (_state.value.isRunning || _state.value.projectTerminalRunning || _state.value.androidBuildRunning) {
+@@ -3840,7 +3369,7 @@
+                 projects = listOf(project) + it.projects,
+                 activeProject = project,
+                 workspaceVisible = true,
+-                messages = listOf(ChatMessage(fromUser = false, text = defaultGreeting())),
++                messages = listOf(ChatMessage(fromUser = false, text = "Hi! Tell me what you want to build or change.")),
+                 liveProcess = emptyList(),
+                 liveThinking = false,
+                 taskStartedAtMillis = null,
+@@ -3958,212 +3487,6 @@
+         }
+     }
+ 
+-
+-    /**
+-     * Replace an existing project's workspace files from a ZIP while preserving
+-     * project id, name, slug, chats, and Mobile Harness internal metadata.
+-     * Temporary backup + rollback on failure; backup deleted after success/restore.
+-     */
+-    fun updateProjectFromZip(projectId: String, uri: Uri) {
+-        if (_state.value.projectImporting || _state.value.isRunning ||
+-            _state.value.projectTerminalRunning || _state.value.androidBuildRunning
+-        ) {
+-            _state.update { it.copy(toastMessage = str(R.string.vm_update_zip_busy)) }
+-            return
+-        }
+-        val existing = _state.value.projects.firstOrNull { it.id == projectId }
+-        if (existing == null) {
+-            _state.update { it.copy(toastMessage = str(R.string.vm_update_zip_missing_project)) }
+-            return
+-        }
+-        _state.update {
+-            it.copy(projectImporting = true, projectImportMessage = str(R.string.vm_update_zip_reading))
+-        }
+-        viewModelScope.launch {
+-            val app = getApplication<Application>()
+-            val workspace = File(app.filesDir, "workspaces/$projectId")
+-            val backup = File(app.cacheDir, "zip-update-backup-$projectId-${System.nanoTime()}")
+-            val staging = File(app.cacheDir, "zip-update-stage-$projectId-${System.nanoTime()}")
+-            val result = withContext(Dispatchers.IO) {
+-                runCatching {
+-                    require(workspace.isDirectory || workspace.mkdirs()) {
+-                        str(R.string.vm_update_zip_workspace_missing)
+-                    }
+-                    // 1) Backup current workspace
+-                    if (backup.exists()) backup.deleteRecursively()
+-                    backup.mkdirs()
+-                    copyDirectoryContents(workspace, backup)
+-                    // 2) Extract ZIP into empty staging (path-safe)
+-                    if (staging.exists()) staging.deleteRecursively()
+-                    staging.mkdirs()
+-                    extractZipInto(uri, staging)
+-                    // 3) Detect nested single-folder root inside staging
+-                    val nested = detectNestedRootInDirectory(staging)
+-                    val sourceRoot = nested?.let { File(staging, it) } ?: staging
+-                    // 4) Clear workspace except preserved internal dirs
+-                    clearWorkspaceForUpdate(workspace)
+-                    // 5) Copy new content into workspace
+-                    copyDirectoryContents(sourceRoot, workspace)
+-                    // 6) Refresh metadata from new tree (keep id/name/slug/kind)
+-                    val metadata = detectImportedProjectMetadata(workspace)
+-                    val nestedRoot = detectNestedProjectRoot(
+-                        existing.copy(rootPath = ""),
+-                    )
+-                    existing.copy(
+-                        description = metadata.first,
+-                        language = metadata.second,
+-                        rootPath = nestedRoot.orEmpty(),
+-                        updatedAtMillis = System.currentTimeMillis(),
+-                    )
+-                }
+-            }
+-            result.onSuccess { updatedProject ->
+-                // Success: drop backup + staging
+-                withContext(Dispatchers.IO) {
+-                    runCatching { backup.deleteRecursively() }
+-                    runCatching { staging.deleteRecursively() }
+-                }
+-                val projects = _state.value.projects.map {
+-                    if (it.id == projectId) updatedProject else it
+-                }
+-                preferences.saveProjects(projects)
+-                _state.update { current ->
+-                    current.copy(
+-                        projects = projects,
+-                        activeProject = current.activeProject?.takeIf { it.id == projectId }?.let { updatedProject }
+-                            ?: current.activeProject,
+-                        projectImporting = false,
+-                        projectImportMessage = null,
+-                        toastMessage = str(R.string.vm_update_zip_success, updatedProject.name),
+-                    )
+-                }
+-                // Refresh open workspace file listing if this project is open
+-                if (_state.value.activeProject?.id == projectId && _state.value.workspaceVisible) {
+-                    configureBridgeRoots(updatedProject.id, updatedProject.rootPath)
+-                    refreshProjectFiles()
+-                }
+-            }.onFailure { error ->
+-                // Rollback from backup
+-                val restored = withContext(Dispatchers.IO) {
+-                    runCatching {
+-                        if (backup.isDirectory && backup.listFiles()?.isNotEmpty() == true) {
+-                            if (workspace.exists()) {
+-                                workspace.listFiles()?.forEach { child ->
+-                                    if (child.name !in PRESERVED_WORKSPACE_NAMES) {
+-                                        child.deleteRecursively()
+-                                    }
+-                                }
+-                            } else {
+-                                workspace.mkdirs()
+-                            }
+-                            copyDirectoryContents(backup, workspace)
+-                            true
+-                        } else {
+-                            false
+-                        }
+-                    }.getOrDefault(false)
+-                }
+-                withContext(Dispatchers.IO) {
+-                    runCatching { staging.deleteRecursively() }
+-                    if (restored) runCatching { backup.deleteRecursively() }
+-                    // If restore failed, keep backup for recovery
+-                }
+-                _state.update {
+-                    it.copy(
+-                        projectImporting = false,
+-                        projectImportMessage = null,
+-                        toastMessage = if (restored) {
+-                            str(R.string.vm_update_zip_failed_restored, error.message?.take(160) ?: str(R.string.vm_unknown_error))
+-                        } else {
+-                            str(R.string.vm_update_zip_failed_keep_backup, error.message?.take(160) ?: str(R.string.vm_unknown_error))
+-                        },
+-                    )
+-                }
+-            }
+-        }
+-    }
+-
+-    private fun extractZipInto(uri: Uri, destination: File) {
+-        val app = getApplication<Application>()
+-        val resolver = app.contentResolver
+-        val destinationPath = destination.canonicalFile.toPath()
+-        val availableLimit = (destination.usableSpace * 8L / 10L).coerceAtMost(MAX_IMPORTED_PROJECT_BYTES)
+-        var extractedBytes = 0L
+-        var entries = 0
+-        val source = resolver.openInputStream(uri) ?: error(str(R.string.vm_zip_open_failed))
+-        source.buffered().use { input ->
+-            ZipInputStream(input).use { zip ->
+-                while (true) {
+-                    val entry = zip.nextEntry ?: break
+-                    entries++
+-                    require(entries <= MAX_IMPORTED_ZIP_ENTRIES) { str(R.string.vm_zip_too_many_files) }
+-                    val entryName = entry.name.replace('\\', '/').trimStart('/')
+-                    require(entryName.isNotBlank() && '\u0000' !in entryName) { str(R.string.vm_zip_invalid_path) }
+-                    if (entryName.startsWith("__MACOSX/") || entryName.endsWith("/.DS_Store") || entryName == ".DS_Store") {
+-                        zip.closeEntry()
+-                        continue
+-                    }
+-                    val target = File(destination, entryName).canonicalFile
+-                    require(target.toPath().startsWith(destinationPath)) { str(R.string.vm_zip_unsafe_path) }
+-                    if (entry.isDirectory) {
+-                        target.mkdirs()
+-                    } else {
+-                        target.parentFile?.mkdirs()
+-                        target.outputStream().buffered().use { output ->
+-                            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+-                            while (true) {
+-                                val count = zip.read(buffer)
+-                                if (count < 0) break
+-                                extractedBytes += count
+-                                require(extractedBytes <= availableLimit) { str(R.string.vm_import_too_large) }
+-                                output.write(buffer, 0, count)
+-                            }
+-                        }
+-                        if (entry.time > 0) target.setLastModified(entry.time)
+-                    }
+-                    zip.closeEntry()
+-                }
+-            }
+-        }
+-        require(entries > 0 && destination.walkTopDown().any { it.isFile }) { str(R.string.vm_zip_no_files) }
+-    }
+-
+-    private fun detectNestedRootInDirectory(base: File): String? {
+-        if (!base.isDirectory) return null
+-        val visible = base.listFiles().orEmpty().filterNot { file ->
+-            file.name == ".claude" || file.name == ".claude.json" || file.name == ".pocketdev"
+-        }
+-        val onlyDirectory = visible.singleOrNull()?.takeIf(File::isDirectory) ?: return null
+-        val containsProjectFiles = onlyDirectory.walkTopDown()
+-            .maxDepth(2)
+-            .any { it.isFile && it.name !in setOf(".DS_Store", ".claude.json") }
+-        return onlyDirectory.name.takeIf { containsProjectFiles && !it.contains("..") }
+-    }
+-
+-    private fun clearWorkspaceForUpdate(workspace: File) {
+-        workspace.listFiles()?.forEach { child ->
+-            if (child.name !in PRESERVED_WORKSPACE_NAMES) {
+-                child.deleteRecursively()
+-            }
+-        }
+-    }
+-
+-    private fun copyDirectoryContents(from: File, to: File) {
+-        if (!from.isDirectory) return
+-        to.mkdirs()
+-        from.walkTopDown().forEach { src ->
+-            val rel = src.relativeTo(from).path
+-            if (rel.isEmpty()) return@forEach
+-            val dest = File(to, rel)
+-            if (src.isDirectory) {
+-                dest.mkdirs()
+-            } else {
+-                dest.parentFile?.mkdirs()
+-                src.copyTo(dest, overwrite = true)
+-            }
+-        }
+-    }
+-
+     private fun extractImportedProject(uri: Uri): ImportedZipProject {
+         val app = getApplication<Application>()
+         val resolver = app.contentResolver
+@@ -4389,7 +3712,7 @@
+         return uri.toASCIIString()
+     }
+ 
+-    fun startGitHubLogin(includeWorkflows: Boolean = false) {
++    fun startGitHubLogin() {
+         if (_state.value.githubAuthStatus == GitHubAuthStatus.STARTING || _state.value.githubAuthStatus == GitHubAuthStatus.AWAITING_USER) return
+         _state.update { it.copy(githubAuthStatus = GitHubAuthStatus.STARTING, githubMessage = str(R.string.vm_github_preparing_signin)) }
+         startGitHubForegroundOperation()
+@@ -4403,7 +3726,6 @@
+                     val runtime = installer.installedRuntime()
+                     val outputFile = File(getApplication<Application>().cacheDir, "github-auth-${System.nanoTime()}.log")
+                     val workspace = File(getApplication<Application>().filesDir, "workspaces/github-auth").apply { mkdirs() }
+-                    val scopes = if (includeWorkflows) "repo,workflow,read:org" else "repo,read:org"
+                     val process = installer.process(
+                         runtime.proot,
+                         runtime.rootfs,
+@@ -4415,7 +3737,6 @@
+                             "--hostname", "github.com",
+                             "--git-protocol", "https",
+                             "--web",
+-                            "--scopes", scopes,
+                             "--insecure-storage",
+                         ),
+                         guestWorkspacePath = "/workspace/github-auth",
+@@ -4497,81 +3818,6 @@
+         }
+     }
+ 
+-
+-
+-    /** Sign in with a classic/fine-grained personal access token (repo; optional workflow). */
+-    fun loginGitHubWithPat(token: String) {
+-        val cleaned = token.trim()
+-        if (cleaned.isEmpty()) {
+-            _state.update {
+-                it.copy(githubMessage = str(R.string.vm_github_pat_empty), githubAuthStatus = GitHubAuthStatus.ERROR)
+-            }
+-            return
+-        }
+-        if (_state.value.githubAuthStatus == GitHubAuthStatus.STARTING) return
+-        _state.update {
+-            it.copy(githubAuthStatus = GitHubAuthStatus.STARTING, githubMessage = str(R.string.vm_github_pat_signing_in))
+-        }
+-        startGitHubForegroundOperation()
+-        githubAuthJob = viewModelScope.launch {
+-            try {
+-                val login = withContext(Dispatchers.IO) {
+-                    installer.ensureGitHubCliInstalled { progress ->
+-                        _state.update { it.copy(githubMessage = progress.message) }
+-                    }
+-                    val runtime = installer.installedRuntime()
+-                    val workspace = File(getApplication<Application>().filesDir, "workspaces/github-auth").apply { mkdirs() }
+-                    val patFile = File(workspace, ".pat")
+-                    patFile.writeText(cleaned)
+-                    try {
+-                        val outputFile = File(getApplication<Application>().cacheDir, "github-pat-${System.nanoTime()}.log")
+-                        val process = installer.process(
+-                            runtime.proot,
+-                            runtime.rootfs,
+-                            workspace,
+-                            githubCliEnvironment(),
+-                            listOf(
+-                                "/bin/sh", "-c",
+-                                "cat /workspace/github-auth/.pat | ${RuntimeInstaller.GITHUB_CLI_GUEST_PATH} auth login --hostname github.com --with-token --insecure-storage",
+-                            ),
+-                            guestWorkspacePath = "/workspace/github-auth",
+-                            outputFile = outputFile,
+-                        )
+-                        val exit = process.waitFor()
+-                        val out = if (outputFile.isFile) outputFile.readText() else ""
+-                        check(exit == 0) {
+-                            out.lineSequence().lastOrNull { it.isNotBlank() }
+-                                ?: str(R.string.vm_github_pat_failed)
+-                        }
+-                        githubAccountLogin() ?: error(str(R.string.vm_github_account_unknown))
+-                    } finally {
+-                        patFile.delete()
+-                    }
+-                }
+-                preferences.githubLogin = login
+-                _state.update {
+-                    it.copy(
+-                        githubAuthStatus = GitHubAuthStatus.CONNECTED,
+-                        githubLogin = login,
+-                        githubUserCode = null,
+-                        githubVerificationUri = null,
+-                        githubMessage = str(R.string.vm_github_connected_as, login),
+-                    )
+-                }
+-                refreshGitHubRepositories()
+-            } catch (error: Throwable) {
+-                _state.update {
+-                    it.copy(
+-                        githubAuthStatus = GitHubAuthStatus.ERROR,
+-                        githubMessage = error.message ?: str(R.string.vm_github_pat_failed),
+-                    )
+-                }
+-            } finally {
+-                stopGitHubForegroundOperation()
+-            }
+-        }
+-    }
+-
+     fun generateNewGitHubCode() {
+         githubAuthProcess?.destroy()
+         githubAuthJob?.cancel()
+@@ -4614,89 +3860,6 @@
+         }
+     }
+ 
+-
+-    /** Stage all changes, commit, and push the active project workspace to its GitHub remote. */
+-    fun commitAndPushActiveProject(message: String) {
+-        val cleaned = message.trim().ifBlank { str(R.string.ws_github_commit_placeholder) }
+-        val project = _state.value.activeProject
+-        if (project == null) {
+-            _state.update { it.copy(toastMessage = str(R.string.vm_github_no_project)) }
+-            return
+-        }
+-        // Reference behavior: Commit & push needs an open workspace only.
+-        // Public clones work without GitHub login; private remotes need prior login/PAT/credentials.
+-        if (_state.value.gitCloneRunning) return
+-        _state.update { it.copy(gitCloneRunning = true, gitCloneMessage = str(R.string.ws_github_pushing)) }
+-        startGitHubForegroundOperation()
+-        viewModelScope.launch {
+-            val result = withContext(Dispatchers.IO) {
+-                runCatching {
+-                    val workspace = File(getApplication<Application>().filesDir, "workspaces/${project.id}")
+-                    check(workspace.isDirectory) { str(R.string.vm_github_not_a_repo) }
+-                    val gitDir = File(workspace, ".git")
+-                    check(gitDir.exists()) { str(R.string.vm_github_not_a_repo) }
+-                    val installed = installer.installedRuntime()
+-                    fun runGit(args: List<String>): Pair<Int, String> {
+-                        val output = File(getApplication<Application>().cacheDir, "git-push-${System.nanoTime()}.log")
+-                        val process = installer.process(
+-                            installed.proot,
+-                            installed.rootfs,
+-                            workspace,
+-                            githubCliEnvironment() + mapOf(
+-                                "GIT_TERMINAL_PROMPT" to "0",
+-                                "GIT_AUTHOR_NAME" to "Mobile Harness",
+-                                "GIT_AUTHOR_EMAIL" to "mobile-harness@local",
+-                                "GIT_COMMITTER_NAME" to "Mobile Harness",
+-                                "GIT_COMMITTER_EMAIL" to "mobile-harness@local",
+-                            ),
+-                            listOf("git") + args,
+-                            guestWorkspacePath = "/workspace/${project.slug}",
+-                            outputFile = output,
+-                        )
+-                        val exit = process.waitFor()
+-                        val text = if (output.isFile) output.readText().trim() else ""
+-                        output.delete()
+-                        return exit to text
+-                    }
+-                    // status
+-                    val (stExit, stOut) = runGit(listOf("status", "--porcelain"))
+-                    check(stExit == 0) { stOut.ifBlank { str(R.string.vm_github_push_failed, "status") } }
+-                    if (stOut.isBlank()) {
+-                        // try push existing commits only
+-                        val (pExit, pOut) = runGit(listOf("push", "-u", "origin", "HEAD"))
+-                        check(pExit == 0) { pOut.ifBlank { str(R.string.vm_github_push_failed, "push") } }
+-                        return@runCatching str(R.string.vm_github_push_ok)
+-                    }
+-                    val (addExit, addOut) = runGit(listOf("add", "-A"))
+-                    check(addExit == 0) { addOut.ifBlank { str(R.string.vm_github_push_failed, "add") } }
+-                    val (cExit, cOut) = runGit(listOf("commit", "-m", cleaned))
+-                    check(cExit == 0) { cOut.ifBlank { str(R.string.vm_github_push_failed, "commit") } }
+-                    val (pExit, pOut) = runGit(listOf("push", "-u", "origin", "HEAD"))
+-                    check(pExit == 0) { pOut.ifBlank { str(R.string.vm_github_push_failed, "push") } }
+-                    str(R.string.vm_github_push_ok)
+-                }
+-            }
+-            result.onSuccess { msg ->
+-                _state.update {
+-                    it.copy(gitCloneRunning = false, gitCloneMessage = null, toastMessage = msg)
+-                }
+-            }.onFailure { error ->
+-                _state.update {
+-                    it.copy(
+-                        gitCloneRunning = false,
+-                        gitCloneMessage = null,
+-                        toastMessage = str(
+-                            R.string.vm_github_push_failed,
+-                            error.message?.lineSequence()?.lastOrNull()?.take(180)
+-                                ?: str(R.string.vm_unknown_error),
+-                        ),
+-                    )
+-                }
+-            }
+-            stopGitHubForegroundOperation()
+-        }
+-    }
+-
+     fun disconnectGitHub() {
+         if (_state.value.githubAuthStatus == GitHubAuthStatus.STARTING) return
+         val login = _state.value.githubLogin
+@@ -4852,59 +4015,15 @@
+         val clean = newName.replace(Regex("\\s+"), " ").trim().take(60)
+         if (clean.isBlank()) return
+         _state.update { current ->
+-            val usedSlugs = current.projects
+-                .filter { it.id != projectId }
+-                .mapTo(mutableSetOf()) { it.slug }
+-            val baseSlug = projectSlug(clean)
+-            val uniqueSlug = if (baseSlug !in usedSlugs) {
+-                baseSlug
+-            } else {
+-                generateSequence(2) { it + 1 }
+-                    .map { "$baseSlug-$it" }
+-                    .first { it !in usedSlugs }
+-            }
+             val projects = current.projects.map { project ->
+-                if (project.id == projectId) {
+-                    project.copy(
+-                        name = clean,
+-                        slug = uniqueSlug,
+-                        updatedAtMillis = System.currentTimeMillis(),
+-                    )
+-                } else {
+-                    project
+-                }
++                if (project.id == projectId) project.copy(name = clean) else project
+             }
+             val active = current.activeProject?.let { project ->
+-                if (project.id == projectId) {
+-                    project.copy(
+-                        name = clean,
+-                        slug = uniqueSlug,
+-                        updatedAtMillis = System.currentTimeMillis(),
+-                    )
+-                } else {
+-                    project
+-                }
++                if (project.id == projectId) project.copy(name = clean) else project
+             }
+-            val cwd = active?.let { projectGuestRoot(it) }
+-            current.copy(
+-                projects = projects,
+-                activeProject = active,
+-                projectTerminalCwd = when {
+-                    cwd != null && current.activeProject?.id == projectId -> cwd
+-                    else -> current.projectTerminalCwd
+-                },
+-            )
++            current.copy(projects = projects, activeProject = active)
+         }
+         preferences.saveProjects(_state.value.projects)
+-        val active = _state.value.activeProject
+-        if (active?.id == projectId) {
+-            configureBridgeRoots(active.id, active.rootPath)
+-            saveProjectTerminal(
+-                active.id,
+-                projectGuestRoot(active),
+-                _state.value.projectTerminalLines,
+-            )
+-        }
+     }
+ 
+     fun deleteProject(projectId: String) {
+@@ -5038,7 +4157,7 @@
+             it.copy(
+                 projectChats = chats,
+                 activeChatId = chat.id,
+-                messages = listOf(ChatMessage(fromUser = false, text = defaultGreeting())),
++                messages = listOf(ChatMessage(fromUser = false, text = "Hi! Tell me what you want to build or change.")),
+                 liveProcess = emptyList(),
+                 liveThinking = false,
+                 taskStartedAtMillis = null,
+@@ -5059,7 +4178,7 @@
+         _state.update {
+             it.copy(
+                 activeChatId = chat.id,
+-                messages = saved.ifEmpty { listOf(ChatMessage(fromUser = false, text = defaultGreeting())) },
++                messages = saved.ifEmpty { listOf(ChatMessage(fromUser = false, text = "Hi! Tell me what you want to build or change.")) },
+                 liveProcess = emptyList(),
+                 liveThinking = false,
+                 taskStartedAtMillis = null,
+@@ -5072,7 +4191,8 @@
+ 
+     fun refreshProjectFiles() {
+         val project = _state.value.activeProject ?: return
+-        _state.update { it.copy(filesLoading = true) }
++        val request = ++workspaceGitRefresh
++        _state.update { it.copy(filesLoading = true, workspaceGitStatus = emptyMap()) }
+         viewModelScope.launch {
+             val (entries, suggestedRoot, androidProjectDetected) = withContext(Dispatchers.IO) {
+                 Triple(
+@@ -5081,6 +4201,9 @@
+                     findAndroidProjectRoot(projectWorkspaceRoot(project)) != null,
+                 )
+             }
++            val isGitRepo = withContext(Dispatchers.IO) {
++                runCatching { File(projectWorkspaceRoot(project), ".git").exists() }.getOrDefault(false)
++            }
+             if (_state.value.activeProject?.id == project.id) {
+                 _state.update {
+                     it.copy(
+@@ -5088,13 +4211,50 @@
+                         filesLoading = false,
+                         suggestedProjectRoot = suggestedRoot,
+                         androidProjectDetected = androidProjectDetected,
++                        activeProjectIsGitRepo = isGitRepo,
+                     )
+                 }
+                 loadMissingFolderCounts(project, entries)
+             }
++            if (isGitRepo && request == workspaceGitRefresh) {
++                val status = withContext(Dispatchers.IO) {
++                    runCatching { workspaceGit.status(projectWorkspaceRoot(project), projectGuestRoot(project)) }
++                        .getOrDefault(emptyMap())
++                }
++                if (request == workspaceGitRefresh && _state.value.activeProject?.id == project.id &&
++                    _state.value.activeProject?.rootPath == project.rootPath
++                ) {
++                    _state.update { it.copy(workspaceGitStatus = status) }
++                }
++            }
+         }
+     }
+ 
++    fun reviewWorkspaceGitDiff(path: String) {
++        val project = _state.value.activeProject ?: return
++        val pending = WorkspaceGitDiff(path)
++        _state.update { it.copy(workspaceGitDiff = pending) }
++        viewModelScope.launch {
++            val diff = withContext(Dispatchers.IO) {
++                runCatching {
++                    checkNotNull(safeWorkspaceFile(project, path))
++                    val folder = projectWorkspaceRoot(project)
++                    val guest = projectGuestRoot(project)
++                    val status = workspaceGit.status(folder, guest)[path]
++                    if (status == null) pending.copy(loading = false)
++                    else workspaceGit.diff(folder, guest, path, status)
++                }.getOrElse { pending.copy(loading = false, failed = true) }
++            }
++            if (_state.value.activeProject?.id == project.id && _state.value.workspaceGitDiff === pending) {
++                _state.update { it.copy(workspaceGitDiff = diff) }
++            }
++        }
++    }
++
++    fun closeWorkspaceGitDiff() {
++        _state.update { it.copy(workspaceGitDiff = null) }
++    }
++
+     fun loadProjectDirectory(relativePath: String) {
+         val project = _state.value.activeProject ?: return
+         val existingEntries = _state.value.workspaceFiles
+@@ -5595,6 +4755,14 @@
+         }
+     }
+ 
++    internal fun reaTarget(path: String): com.jarves.mh.network.ReaTarget? {
++        val project = _state.value.activeProject ?: return null
++        val file = safeWorkspaceFile(project, path) ?: return null
++        val app = getApplication<Application>()
++        val uri = FileProvider.getUriForFile(app, "${app.packageName}.files", file)
++        return com.jarves.mh.network.ReaTarget(uri, file.name)
++    }
++
+     fun shareWorkspaceFile(path: String) {
+         val project = _state.value.activeProject ?: return
+         runCatching {
+@@ -5763,8 +4931,12 @@
+         return clean.ifBlank { "attachment-${UUID.randomUUID().toString().take(8)}" }
+     }
+ 
+-    fun sendPrompt(prompt: String) {
++    fun sendPrompt(prompt: String, selectedSkill: String?) {
+         val project = state.value.activeProject ?: return
++        if (_state.value.agentKind == AgentKind.ANTIGRAVITY && _state.value.agentUpdating == AgentKind.ANTIGRAVITY) {
++            _state.update { it.copy(toastMessage = it.agentUpdateMessage) }
++            return
++        }
+         if (_state.value.agentKind == AgentKind.ANTIGRAVITY &&
+             _state.value.antigravityAuth.status != AntigravityAuthStatus.SIGNED_IN) {
+             _state.update { it.copy(toastMessage = str(R.string.vm_antigravity_signin_before_task)) }
+@@ -5777,19 +4949,19 @@
+         val attachments = state.value.pendingAttachments
+         if (prompt.isBlank() && attachments.isEmpty()) return
+         if (state.value.isRunning || state.value.androidBuildRunning) {
+-            queueFollowUp(project, prompt, attachments)
++            queueFollowUp(project, prompt, attachments, selectedSkill)
+             return
+         }
+         if (state.value.projectTerminalRunning) {
+             _state.update { it.copy(toastMessage = str(R.string.an_wait_terminal_then_send)) }
+             return
+         }
+-        startPrompt(project, prompt, attachments)
++        startPrompt(project, prompt, attachments, selectedSkill)
+     }
+ 
+-    private fun queueFollowUp(project: Project, prompt: String, attachments: List<ChatAttachment>) {
++    private fun queueFollowUp(project: Project, prompt: String, attachments: List<ChatAttachment>, selectedSkill: String?) {
+         val requestText = prompt.trim().ifBlank { "Please review the attached files." }
+-        pendingFollowUps.addLast(QueuedFollowUp(projectId = project.id, prompt = requestText, attachments = attachments))
++        pendingFollowUps.addLast(QueuedFollowUp(projectId = project.id, prompt = requestText, attachments = attachments, selectedSkill = selectedSkill))
+         _state.update {
+             it.copy(
+                 pendingAttachments = emptyList(),
+@@ -5829,7 +5001,7 @@
+         _state.update { it.copy(queuedFollowUps = pendingFollowUps.toList()) }
+     }
+ 
+-    private fun startPrompt(project: Project, prompt: String, attachments: List<ChatAttachment>) {
++    private fun startPrompt(project: Project, prompt: String, attachments: List<ChatAttachment>, selectedSkill: String?) {
+         // requestText is sent to the agent, so it stays English; the chat title is user-facing.
+         val requestText = prompt.trim().ifBlank { "Please review the attached files." }
+         updateActiveChatTitle(prompt.trim().ifBlank { str(R.string.md_chat_title_attachments) })
+@@ -5843,6 +5015,7 @@
+                 liveProcess = listOf(ActivityItem("Think", requestPlanningSummary(requestText, it.agentKind), false)),
+                 liveThinking = true,
+                 activeThinkingBlockId = null,
++                lastFinishedThinkingBlockId = null,
+                 taskStartedAtMillis = startedAt,
+                 taskFinishedAtMillis = null,
+                 workSegmentStartedAtMillis = startedAt,
+@@ -5869,6 +5042,7 @@
+             prompt = runtimePrompt,
+             history = history,
+             provider = state.value.provider,
++            selectedSkill = selectedSkill,
+         )
+         viewModelScope.launch {
+             activeRuntimeRequest?.let { request ->
+@@ -5879,6 +5053,7 @@
+                     request.prompt,
+                     request.history,
+                     request.provider,
++                    request.selectedSkill,
+                 )
+             }
+         }
+@@ -5910,7 +5085,7 @@
+             return
+         }
+         _state.update { it.copy(queuedFollowUps = pendingFollowUps.toList()) }
+-        startPrompt(project, next.prompt, next.attachments)
++        startPrompt(project, next.prompt, next.attachments, next.selectedSkill)
+     }
+ 
+     fun undoLastChanges() {
+@@ -6072,7 +5247,9 @@
+                 _state.value.isRunning &&
+                 (_state.value.activeSessionId == null || _state.value.activeSessionId == event.sessionId)
+         if (event is RuntimeEvent.SessionFailed && _state.value.agentKind == AgentKind.ANTIGRAVITY &&
+-            (event.reason.contains("sign-in", true) || event.reason.contains("authentication", true))) {
++            event.reason == com.jarves.mh.runtime.ANTIGRAVITY_SIGN_IN_MESSAGE) {
++            // Only a confirmed sign-in failure clears the saved account; quota or model
++            // errors that merely mention authentication no longer sign the user out (#95).
+             antigravityAuthController.invalidateSession(event.reason)
+         }
+         if (event is RuntimeEvent.SessionFailed && retryWithNextApiKey(event)) return
+@@ -6143,6 +5320,15 @@
+                             detail = summary,
+                             isComplete = event.isFinal,
+                         )
++                    } else if (summary.isNotBlank() && event.blockId != current.lastFinishedThinkingBlockId) {
++                        // The block's opening frame was lost or throttled away. Show the
++                        // thinking anyway instead of dropping every update (#88).
++                        process.indices.forEach { index ->
++                            if (!process[index].isComplete) process[index] = process[index].copy(isComplete = true)
++                        }
++                        process += ActivityItem("Think", summary, event.isFinal)
++                    } else if (event.isFinal && existingIndex >= 0 && current.activeThinkingBlockId == event.blockId) {
++                        process[existingIndex] = process[existingIndex].copy(isComplete = true)
+                     } else {
+                         return@update current
+                     }
+@@ -6150,6 +5336,7 @@
+                         liveProcess = process,
+                         liveThinking = !event.isFinal,
+                         activeThinkingBlockId = if (event.isFinal) null else event.blockId,
++                        lastFinishedThinkingBlockId = if (event.isFinal) event.blockId else current.lastFinishedThinkingBlockId,
+                         workSegmentStartedAtMillis = current.workSegmentStartedAtMillis ?: System.currentTimeMillis(),
+                     )
+                 }
+@@ -6337,6 +5524,7 @@
+                 request.prompt,
+                 request.history,
+                 request.provider,
++                request.selectedSkill,
+             )
+         }
+         return true
+@@ -6491,6 +5679,8 @@
+         const val LOGCAT_GRANT_COMMAND = "adb shell pm grant com.jarves.mh android.permission.READ_LOGS"
+         private const val MAX_ATTACHMENTS_PER_MESSAGE = 5
+         private const val MAX_PROCESS_OUTPUT_BYTES = 512 * 1024
++        private const val ANTIGRAVITY_MODELS_TIMEOUT_MS = 90_000L
++        private const val ANTIGRAVITY_MODELS_MAX_AGE_MS = 24 * 60 * 60_000L
+         private const val MAX_ATTACHMENT_BYTES = 25L * 1024L * 1024L
+         private const val MAX_UPLOAD_BYTES = 8L * 1024L * 1024L * 1024L
+         private const val MAX_IMPORTED_PROJECT_BYTES = 8L * 1024L * 1024L * 1024L
+@@ -6503,3 +5693,50 @@
+         private const val TEST_OPENROUTER_MODEL = "stealth/ox-alpha"
+     }
+ }
++
++/**
++ * Pulls model ids out of `agy models` output. Tolerates bullets ("*", "-", "•", ">"), a header
++ * line, and "Display Name (model-id)" rows so new model families appear as agy lists them.
++ */
++internal fun parseAntigravityModelList(lines: Sequence<String>): List<String> {
++    val id = Regex("[a-z0-9][a-z0-9._-]*[a-z0-9]")
++    val inParentheses = Regex("\\(([a-z0-9][a-z0-9._-]*[a-z0-9])\\)")
++    return lines.mapNotNull { raw ->
++        val line = raw.trim().trimStart('*', '-', '•', '>', '·', ' ', '\t').trim()
++        if (line.isEmpty() || line.endsWith(":") || line.startsWith("error", ignoreCase = true)) return@mapNotNull null
++        inParentheses.find(line)?.groupValues?.get(1)?.takeIf { it.contains('-') }
++            ?: line.split(Regex("\\s+"), limit = 2).first().takeIf { token ->
++                id.matches(token) && token.contains('-')
++            }
++    }.distinct().toList()
++}
++
++/** Bash script for the Files tab's "Commit & push" action. [message] is quoted safely. */
++internal fun gitCommitAndPushScript(message: String, ghPath: String): String {
++    val quotedMessage = "'" + message.replace("'", "'\\''") + "'"
++    return """
++        set -u
++        gh=${'$'}{MH_GH:-$ghPath}
++        if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
++          echo "This project is not a Git repository."; exit 1
++        fi
++        login=""
++        if [ -x "${'$'}gh" ] && "${'$'}gh" auth status >/dev/null 2>&1; then
++          "${'$'}gh" auth setup-git >/dev/null 2>&1 || true
++          login=${'$'}("${'$'}gh" api user --jq .login 2>/dev/null || true)
++        fi
++        git config user.name >/dev/null 2>&1 || git config user.name "${'$'}{login:-Mobile Harness}"
++        git config user.email >/dev/null 2>&1 || git config user.email "${'$'}{login:-mobile-harness}@users.noreply.github.com"
++        git add -A || exit 1
++        if git diff --cached --quiet; then
++          echo "Nothing new to commit."
++        else
++          git commit -m $quotedMessage || exit 1
++        fi
++        if ! git remote get-url origin >/dev/null 2>&1; then
++          echo "No 'origin' remote is set. Add one with: git remote add origin <url>"; exit 1
++        fi
++        GIT_TERMINAL_PROMPT=0 git push -u origin HEAD
++    """.trimIndent() + "\n"
++}
++

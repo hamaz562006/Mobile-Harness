@@ -59,8 +59,6 @@ fun WhatsNewDialog(onDismiss: () -> Unit) {
                 }
             }
         },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.whats_new_got_it)) }
-        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.whats_new_got_it)) } },
     )
 }

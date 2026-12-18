@@ -16,7 +16,7 @@ data class RuntimeLaunchConfig(
 
 interface RuntimeBridge {
     val events: Flow<RuntimeEvent>
-    suspend fun startSession(projectId: String, projectSlug: String, projectKind: ProjectKind, prompt: String, conversationHistory: List<ChatMessage>, provider: ProviderProfile): String
+    suspend fun startSession(projectId: String, projectSlug: String, projectKind: ProjectKind, prompt: String, conversationHistory: List<ChatMessage>, provider: ProviderProfile, selectedSkill: String? = null): String
     suspend fun respondToApproval(request: ToolRequest, approved: Boolean)
     suspend fun stopSession(sessionId: String)
     suspend fun stopActiveSession()
@@ -47,13 +47,13 @@ internal fun List<ChatMessage>.recentWithinCharacterBudget(maxCharacters: Int): 
  * CLIs refuse to start without one. Send a harmless placeholder that such servers ignore.
  */
 internal fun localServerPlaceholderKey(profile: ProviderProfile): String =
+    // [FORK-START: keyless-placeholder]
     when (profile.kind) {
-        // LocalFormatGateway skips Authorization only for blank / "keyless".
-        // "no-key-required" was sent as Bearer and Kilo returned 401 → "provider rejected API key".
         com.jarves.mh.model.ProviderKind.FREE_MODELS -> "keyless"
         com.jarves.mh.model.ProviderKind.CUSTOM -> "keyless"
         else -> ""
     }
+    // [FORK-END: keyless-placeholder]
 
 object RuntimeLaunchConfigBuilder {
     fun build(profile: ProviderProfile, authToken: String? = null, localGatewayUrl: String? = null): RuntimeLaunchConfig {
@@ -81,7 +81,8 @@ object RuntimeLaunchConfigBuilder {
             com.jarves.mh.model.ProviderProtocol.ANTHROPIC_GATEWAY -> {
                 // Claude Code appends /v1/messages itself; accept base URLs entered with or
                 // without /v1 so the agent hits the same endpoint as Test connection.
-                environment["ANTHROPIC_BASE_URL"] = profile.baseUrl.trim().trimEnd('/').removeSuffix("/v1")
+                // OpenCode Go recognizes Claude Code's native x-claude-code-session-id.
+                environment["ANTHROPIC_BASE_URL"] = profile.resolvedBaseUrl.trim().trimEnd('/').removeSuffix("/v1")
                 environment["ANTHROPIC_MODEL"] = profile.model
             }
             com.jarves.mh.model.ProviderProtocol.OPENROUTER -> {
@@ -95,6 +96,10 @@ object RuntimeLaunchConfigBuilder {
                 environment["ANTHROPIC_BASE_URL"] = localGatewayUrl.trimEnd('/')
                 environment["ANTHROPIC_MODEL"] = "claude-sonnet-4-6"
             }
+        }
+        if (profile.kind == com.jarves.mh.model.ProviderKind.CUSTOM && profile.customHeaders.isNotBlank()) {
+            val headers = requireNotNull(com.jarves.mh.model.parseCustomProviderHeaders(profile.customHeaders))
+            environment["ANTHROPIC_CUSTOM_HEADERS"] = headers.entries.joinToString("\n") { (name, value) -> "$name: $value" }
         }
         val runtimeModel = environment["ANTHROPIC_MODEL"] ?: profile.model
         if (profile.kind.protocol != com.jarves.mh.model.ProviderProtocol.CLAUDE_LOGIN) {
