@@ -70,6 +70,15 @@ enum class ProviderKind(
         "kr/claude-sonnet-4.5",
         false,
     ),
+    FREEPI(
+        "Freepi",
+        "Free ad-supported coding API · freepi.ai/dashboard/api",
+        ProviderProtocol.ANTHROPIC_GATEWAY,
+        "https://inference.freepi.ai",
+        "deepseek-v4.1-flash",
+        fixedBaseUrl = true,
+        fixedProtocol = true,
+    ),
     // [FORK-END: fork-providers]
 }
 
@@ -124,6 +133,7 @@ val DEEPSEEK_HARNESS_PROVIDERS: Set<ProviderKind> = setOf(
     ProviderKind.CUSTOM,
     // [FORK-START: fork-providers]
     ProviderKind.NINE_ROUTER,
+    ProviderKind.FREEPI,
     // [FORK-END: fork-providers]
 )
 
@@ -137,7 +147,7 @@ val DSH_PROTOCOL_PROVIDERS: Set<ProviderKind> = setOf(
 fun defaultDshApiForProvider(kind: ProviderKind): String = when (kind) {
     ProviderKind.OPENCODE_ZEN -> "openai-responses"
     ProviderKind.OPENCODE_GO -> "anthropic-messages"
-    ProviderKind.NVIDIA_NIM, ProviderKind.FREE_MODELS, ProviderKind.NINE_ROUTER -> "openai-completions"
+    ProviderKind.NVIDIA_NIM, ProviderKind.FREE_MODELS, ProviderKind.NINE_ROUTER, ProviderKind.FREEPI -> "openai-completions"
     else -> "anthropic-messages"
 }
 

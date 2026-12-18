@@ -392,6 +392,8 @@
     <string name="provider_free_badge">Free</string>
     <string name="provider_title_free_models">Free models</string>
     <string name="provider_subtitle_free_models">Kilo free pool · no API key</string>
+    <string name="provider_title_freepi">Freepi</string>
+    <string name="provider_subtitle_freepi">Free ad-supported coding API · freepi.ai/dashboard/api</string>
     <string name="agent_provider_help">Tap any provider below to switch. Your current settings are saved automatically so you can come back later.</string>
     <string name="agent_provider_configured_count">%1$d providers configured for this agent</string>
     <string name="agent_provider_saved_badge">Saved</string>

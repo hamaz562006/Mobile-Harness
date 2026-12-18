@@ -229,6 +229,8 @@
     <string name="provider_subtitle_opencode">مدل‌ها از طریق gateway اوپن‌کد زن</string>
     <string name="provider_subtitle_nvidia">مدل‌های سازگار با OpenAI میزبانی‌شده توسط NVIDIA</string>
     <string name="provider_subtitle_free_models">استخر رایگان Kilo · بدون کلید API</string>
+    <string name="provider_title_freepi">Freepi</string>
+    <string name="provider_subtitle_freepi">API رایگان با پشتیبانی تبلیغات · freepi.ai/dashboard/api</string>
     <string name="provider_gateway_protocol">پروتکل Gateway</string>
     <string name="provider_gateway_protocol_help">پروتکلی که gateway صحبت می‌کند را انتخاب کنید؛ دیپ‌سیک هارنس مستقیماً آن را مسیریابی می‌کند.</string>
     <string name="provider_models_found">%1$d مدل موجود پیدا شد.</string>

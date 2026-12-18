@@ -3205,6 +3205,7 @@ private fun providerTitleResource(provider: ProviderKind): Int = when (provider)
     ProviderKind.NVIDIA_NIM -> R.string.provider_title_nvidia
     ProviderKind.FREE_MODELS -> R.string.provider_title_free_models
     ProviderKind.NINE_ROUTER -> R.string.provider_title_nine_router
+    ProviderKind.FREEPI -> R.string.provider_title_freepi
     ProviderKind.CUSTOM -> R.string.provider_title_custom
 }
 
@@ -3220,6 +3221,7 @@ private fun providerSubtitleResource(provider: ProviderKind): Int = when (provid
     ProviderKind.NVIDIA_NIM -> R.string.provider_subtitle_nvidia
     ProviderKind.FREE_MODELS -> R.string.provider_subtitle_free_models
     ProviderKind.NINE_ROUTER -> R.string.provider_subtitle_nine_router
+    ProviderKind.FREEPI -> R.string.provider_subtitle_freepi
 }
 
 @Composable
@@ -3239,6 +3241,7 @@ private fun ProviderChoiceRow(
         ProviderKind.NVIDIA_NIM -> Color(0xFF76B900)
         ProviderKind.FREE_MODELS -> Color(0xFF10B981)
         ProviderKind.NINE_ROUTER -> Color(0xFF0EA5E9)
+        ProviderKind.FREEPI -> Color(0xFF6366F1)
         ProviderKind.CUSTOM -> MaterialTheme.colorScheme.primary
     }
     val mark = when (provider) {
@@ -3252,6 +3255,7 @@ private fun ProviderChoiceRow(
         ProviderKind.NVIDIA_NIM -> "NV"
         ProviderKind.FREE_MODELS -> "FR"
         ProviderKind.NINE_ROUTER -> "9R"
+        ProviderKind.FREEPI -> "FP"
         ProviderKind.CUSTOM -> "<>"
     }
 

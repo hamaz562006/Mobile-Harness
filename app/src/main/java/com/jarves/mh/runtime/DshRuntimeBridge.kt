@@ -942,6 +942,12 @@ internal object DshRouteMapper {
                 defaultModel = model,
                 custom = DshCustomRoute("openai-completions", profile.resolvedBaseUrl),
             )
+            ProviderKind.FREEPI -> DshRoute(
+                name = "mh-freepi",
+                keyEnv = DshRuntimeBridge.FALLBACK_KEY_ENV,
+                defaultModel = model.ifBlank { "deepseek-v4.1-flash" },
+                custom = DshCustomRoute("openai-completions", "https://inference.freepi.ai/v1"),
+            )
             // [FORK-END: fork-providers]
             ProviderKind.OPENCODE_GO -> DshRoute(
                 name = "opencode-go",

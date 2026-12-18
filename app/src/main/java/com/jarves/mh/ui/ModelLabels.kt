@@ -33,6 +33,7 @@ fun ProviderKind.titleRes(): Int = when (this) {
     ProviderKind.CUSTOM -> R.string.provider_title_custom
     // [FORK-START: fork-providers]
     ProviderKind.NINE_ROUTER -> R.string.provider_title_nine_router
+    ProviderKind.FREEPI -> R.string.provider_title_freepi
     // [FORK-END: fork-providers]
 }
 
@@ -49,6 +50,7 @@ fun ProviderKind.subtitleRes(): Int = when (this) {
     // [FORK-START: fork-providers]
     ProviderKind.FREE_MODELS -> R.string.provider_subtitle_free_models
     ProviderKind.NINE_ROUTER -> R.string.provider_subtitle_nine_router
+    ProviderKind.FREEPI -> R.string.provider_subtitle_freepi
     // [FORK-END: fork-providers]
 }
 
