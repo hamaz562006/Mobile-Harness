@@ -2601,6 +2601,113 @@ fun openAndroidIssue(issue: AndroidBuildIssue) {
         // [FORK-END: fork-release-secure]
     }
 
+    // [FORK-START: fork-release-generate]
+    fun generateReleaseSigning(
+        keyAlias: String,
+        storePassword: String,
+        keyPassword: String,
+        ownerName: String = "1code harness",
+    ) {
+        val alias = keyAlias.trim()
+        val sPass = storePassword
+        val kPass = keyPassword.ifBlank { storePassword }
+        val cn = ownerName.trim().ifBlank { "1code harness" }.replace(",", " ").replace("=", " ")
+        if (alias.isBlank() || sPass.length < 6 || kPass.length < 6) {
+            _state.update {
+                it.copy(
+                    toastMessage = if (_state.value.languageCode.startsWith("fa")) {
+                        "نام کلید (Alias) الزامی است و رمز باید حداقل ۶ کاراکتر باشد."
+                    } else {
+                        "Key alias is required and passwords must be at least 6 characters."
+                    },
+                )
+            }
+            return
+        }
+        if (!installer.isInstalled()) {
+            _state.update { it.copy(toastMessage = str(R.string.vm_linux_not_ready)) }
+            return
+        }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val app = getApplication<Application>()
+                val tempDir = File(app.cacheDir, "release-keygen-${System.nanoTime()}").apply { mkdirs() }
+                val tempLog = File(tempDir, "keytool.log")
+                val tempKeystore = File(tempDir, "release.keystore")
+                try {
+                    val runtime = installer.installedRuntime()
+                    val keytoolCmd = listOf(
+                        "keytool",
+                        "-genkeypair",
+                        "-keystore", "/workspace/release.keystore",
+                        "-storetype", "PKCS12",
+                        "-alias", alias,
+                        "-keyalg", "RSA",
+                        "-keysize", "2048",
+                        "-validity", "10000",
+                        "-storepass", sPass,
+                        "-keypass", kPass,
+                        "-dname", "CN=$cn, O=Mobile, C=US",
+                        "-noprompt",
+                    )
+                    val proc = installer.process(
+                        proot = runtime.proot,
+                        rootfs = runtime.rootfs,
+                        workspace = tempDir,
+                        environment = emptyMap(),
+                        guestCommand = listOf(
+                            "/usr/bin/bash",
+                            "-c",
+                            "export PATH=\"/usr/local/bin:/usr/bin:/bin:\$PATH\"; if ! command -v keytool >/dev/null 2>&1; then echo KEYTOOL_MISSING; exit 127; fi; exec \"\$@\"",
+                            "--",
+                        ) + keytoolCmd,
+                        outputFile = tempLog,
+                    )
+                    val exit = proc.waitFor()
+                    val logText = runCatching { tempLog.readText() }.getOrDefault("")
+                    if (exit != 0 || !tempKeystore.isFile || tempKeystore.length() == 0L) {
+                        if ("KEYTOOL_MISSING" in logText) {
+                            Result.failure(IllegalStateException("keytool not found. Install Android tools first."))
+                        } else {
+                            Result.failure(IllegalStateException(logText.lines().lastOrNull { it.isNotBlank() } ?: "keytool exit $exit"))
+                        }
+                    } else {
+                        val destDir = File(app.noBackupFilesDir, "release-signing").apply { mkdirs() }
+                        val dest = File(destDir, "release.keystore")
+                        tempKeystore.copyTo(dest, overwrite = true)
+                        Result.success(dest.absolutePath)
+                    }
+                } catch (t: Throwable) {
+                    Result.failure(t)
+                } finally {
+                    runCatching { tempDir.deleteRecursively() }
+                }
+            }
+            result.onSuccess { destPath ->
+                preferences.releaseKeystorePath = destPath
+                preferences.releaseKeyAlias = alias
+                vault.put("android-release-store", sPass)
+                vault.put("android-release-key", kPass)
+                _state.update {
+                    it.copy(
+                        toastMessage = str(R.string.an_release_signing_saved),
+                        releaseSigningConfigured = true,
+                        showReleaseSigningPrompt = false,
+                    )
+                }
+                if (_state.value.androidBuildMode == "release") {
+                    refreshAndroidHealth()
+                    refreshAndroidDashboard()
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(toastMessage = err.message ?: "Failed to generate keystore")
+                }
+            }
+        }
+    }
+    // [FORK-END: fork-release-generate]
+
     fun clearReleaseSigning() {
         // [FORK-START: fork-release-secure]
         val oldPath = preferences.releaseKeystorePath

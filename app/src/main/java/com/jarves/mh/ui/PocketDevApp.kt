@@ -489,6 +489,9 @@ fun PocketDevApp(viewModel: MainViewModel = viewModel()) {
             onFixAndroidBuildIssue = viewModel::fixAndroidBuildIssue,
             onSaveReleaseSigning = viewModel::saveReleaseSigning,
             onClearReleaseSigning = viewModel::clearReleaseSigning,
+            // [FORK-START: fork-release-generate]
+            onGenerateReleaseSigning = viewModel::generateReleaseSigning,
+            // [FORK-END: fork-release-generate]
             onSetAndroidBuildMode = viewModel::setAndroidBuildMode,
             onSelectAndroidApk = viewModel::selectAndroidApk,
             onAndroidHealthFix = viewModel::performAndroidHealthFix,
@@ -4801,6 +4804,9 @@ private fun WorkspaceScreen(
     onFixAndroidBuildIssue: (AndroidBuildIssue) -> Unit,
     onSaveReleaseSigning: (String, String, String, String) -> Unit = { _, _, _, _ -> },
     onClearReleaseSigning: () -> Unit = {},
+    // [FORK-START: fork-release-generate]
+    onGenerateReleaseSigning: (String, String, String, String) -> Unit = { _, _, _, _ -> },
+    // [FORK-END: fork-release-generate]
     onSetAndroidBuildMode: (String) -> Unit = {},
     onSelectAndroidApk: (String) -> Unit,
     onAndroidHealthFix: (AndroidHealthFix) -> Unit,
@@ -4989,6 +4995,9 @@ private fun WorkspaceScreen(
             onFixBuildIssue = onFixAndroidBuildIssue,
             onSaveReleaseSigning = onSaveReleaseSigning,
             onClearReleaseSigning = onClearReleaseSigning,
+            // [FORK-START: fork-release-generate]
+            onGenerateReleaseSigning = onGenerateReleaseSigning,
+            // [FORK-END: fork-release-generate]
             onSetAndroidBuildMode = onSetAndroidBuildMode,
             onSelectApk = onSelectAndroidApk,
             onHealthFix = onAndroidHealthFix,
@@ -5552,6 +5561,9 @@ private fun AndroidDashboardScreen(
                                 forceExpanded = state.showReleaseSigningPrompt,
                                 onSave = onSaveReleaseSigning,
                                 onClear = onClearReleaseSigning,
+                                // [FORK-START: fork-release-generate]
+                                onGenerate = onGenerateReleaseSigning,
+                                // [FORK-END: fork-release-generate]
                             )
                         }
                         item {
@@ -7863,6 +7875,9 @@ private fun ReleaseSigningSection(
     forceExpanded: Boolean = false,
     onSave: (keystorePath: String, storePassword: String, keyAlias: String, keyPassword: String) -> Unit,
     onClear: () -> Unit,
+    // [FORK-START: fork-release-generate]
+    onGenerate: (keyAlias: String, storePassword: String, keyPassword: String, ownerName: String) -> Unit = { _, _, _, _ -> },
+    // [FORK-END: fork-release-generate]
 ) {
     val context = LocalContext.current
     var storePassword by rememberSaveable { mutableStateOf("") }
@@ -7923,19 +7938,48 @@ private fun ReleaseSigningSection(
                 Text(if (expanded) "▲" else "▼")
             }
             if (expanded) {
+                // [FORK-START: fork-release-generate]
+                val isFa = stateIsFa(context)
+                var createMode by rememberSaveable { mutableStateOf(!configured) }
+                var ownerName by rememberSaveable { mutableStateOf("1code harness") }
                 Text(
                     stringResource(R.string.an_release_signing_help),
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                OutlinedButton(onClick = { pickKeystore.launch(arrayOf("*/*")) }, modifier = Modifier.fillMaxWidth()) {
-                    Icon(Icons.Default.Key, null)
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        if (pendingKeystorePath != null) stringResource(R.string.an_release_keystore_picked)
-                        else stringResource(R.string.an_release_import_keystore),
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = createMode,
+                        onClick = { createMode = true },
+                        label = { Text(if (isFa) "ساخت کلید جدید" else "Create new key") },
+                        modifier = Modifier.weight(1f),
+                    )
+                    FilterChip(
+                        selected = !createMode,
+                        onClick = { createMode = false },
+                        label = { Text(if (isFa) "ایمپورت کلید" else "Import keystore") },
+                        modifier = Modifier.weight(1f),
                     )
                 }
+                if (createMode) {
+                    OutlinedTextField(
+                        value = ownerName,
+                        onValueChange = { ownerName = it },
+                        label = { Text(if (isFa) "نام مالک / سازمان" else "Owner / Organization name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    OutlinedButton(onClick = { pickKeystore.launch(arrayOf("*/*")) }, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Default.Key, null)
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (pendingKeystorePath != null) stringResource(R.string.an_release_keystore_picked)
+                            else stringResource(R.string.an_release_import_keystore),
+                        )
+                    }
+                }
+                // [FORK-END: fork-release-generate]
                 OutlinedTextField(
                     value = keyAlias,
                     onValueChange = { keyAlias = it },
@@ -7960,22 +8004,28 @@ private fun ReleaseSigningSection(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 // [FORK-START: fork-release-secure]
-                val canSave = (pendingKeystorePath != null || configured) &&
-                    keyAlias.isNotBlank() &&
-                    storePassword.isNotBlank()
-                pendingKeystoreName?.let { pickedName ->
-                    Text(
-                        pickedName,
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
+                val effectiveKeyPass = keyPassword.ifBlank { storePassword }
+                val canCreate = createMode && keyAlias.isNotBlank() && storePassword.length >= 6 && effectiveKeyPass.length >= 6
+                val canImport = !createMode && (pendingKeystorePath != null || configured) && keyAlias.isNotBlank() && storePassword.isNotBlank()
+                val canSave = if (createMode) canCreate else canImport
+                if (!createMode) {
+                    pendingKeystoreName?.let { pickedName ->
+                        Text(
+                            pickedName,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = {
-                            val path = pendingKeystorePath.orEmpty()
-                            if (canSave) {
-                                onSave(path, storePassword, keyAlias.trim(), keyPassword.ifBlank { storePassword })
+                            if (createMode && canCreate) {
+                                onGenerate(keyAlias.trim(), storePassword, effectiveKeyPass, ownerName.trim())
+                                storePassword = ""
+                                keyPassword = ""
+                            } else if (!createMode && canImport) {
+                                onSave(pendingKeystorePath.orEmpty(), storePassword, keyAlias.trim(), effectiveKeyPass)
                                 storePassword = ""
                                 keyPassword = ""
                                 pendingKeystorePath = null
@@ -7984,7 +8034,12 @@ private fun ReleaseSigningSection(
                         },
                         enabled = canSave,
                         modifier = Modifier.weight(1f),
-                    ) { Text(stringResource(R.string.an_release_save_signing)) }
+                    ) {
+                        Text(
+                            if (createMode) (if (isFa) "ساخت و ذخیره کلید" else "Generate & save key")
+                            else stringResource(R.string.an_release_save_signing),
+                        )
+                    }
                     if (configured) {
                         OutlinedButton(onClick = onClear, modifier = Modifier.weight(1f)) {
                             Text(stringResource(R.string.an_release_clear_signing))
@@ -7993,13 +8048,14 @@ private fun ReleaseSigningSection(
                 }
                 if (!canSave) {
                     val missing = buildList {
-                        if (pendingKeystorePath == null && !configured) add("Keystore")
+                        if (!createMode && pendingKeystorePath == null && !configured) add("Keystore")
                         if (keyAlias.isBlank()) add("Alias")
-                        if (storePassword.isBlank()) add("Store password")
+                        if (createMode && storePassword.length < 6) add(if (isFa) "رمز حداقل ۶ کاراکتر" else "Password (min 6 chars)")
+                        else if (!createMode && storePassword.isBlank()) add("Store password")
                     }.joinToString(" · ")
                     Text(
-                        if (stateIsFa(context)) "برای فعال شدن ذخیره وارد کنید: $missing"
-                        else "Required to enable Save: $missing",
+                        if (isFa) "برای فعال شدن وارد کنید: $missing"
+                        else "Required: $missing",
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
