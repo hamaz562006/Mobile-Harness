@@ -110,7 +110,7 @@ jobs:
 
       # Online APK: no Core, no agent bundles embedded.
       - name: Unit tests and online debug APK
-        run: ./gradlew :app:testOnlineDebugUnitTest :app:assembleOnlineDebug --stacktrace
+        run: ./gradlew :app:testOnlineDebugUnitTest :app:assembleOnlineDebug --no-build-cache --stacktrace
 
       - name: Verify stable debug APK certificate
         if: github.event_name != 'pull_request'
@@ -136,6 +136,11 @@ jobs:
           ls -lh app/build/outputs/apk/online/debug/*.apk
           size=$(stat -c%s app/build/outputs/apk/online/debug/*.apk | head -n1)
           echo "APK bytes=$size"
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          AAPT=$(find "$SDK_ROOT/build-tools" -type f -name aapt2 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$AAPT" ]; then
+            "$AAPT" dump badging app/build/outputs/apk/online/debug/*.apk | grep "^package:"
+          fi
           # Online must not embed Core/agent runtime archives (download on demand).
           if unzip -l app/build/outputs/apk/online/debug/*.apk | grep -E '\.tar\.zst$'; then
             echo "ERROR: Online APK contains a .tar.zst runtime/agent bundle"
