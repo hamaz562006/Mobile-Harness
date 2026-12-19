@@ -5176,7 +5176,13 @@ private fun WorkspaceScreen(
                     agentKind = state.agentKind,
                     pendingAttachments = state.pendingAttachments,
                     onAttach = {
-                        attachmentLauncher.launch(arrayOf("image/*", "text/*", "application/json", "application/xml", "application/zip", "application/x-zip-compressed"))
+                        attachmentLauncher.launch(arrayOf(
+                            "image/*", "text/*", "application/json", "application/xml",
+                            "application/zip", "application/x-zip-compressed",
+                            "application/vnd.android.package-archive",
+                            "application/java-archive", "application/x-java-archive",
+                            "application/octet-stream",
+                        ))
                     },
                     onTakePhoto = {
                         runCatching {

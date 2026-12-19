@@ -6155,11 +6155,19 @@ fun clearAgentProviderKind(kind: ProviderKind) {
             "gradle", "properties", "toml", "ini", "conf", "sql",
         )
         // [FORK-START: fork-zip-attach]
+        val supportedAndroidExtensions = setOf(
+            "zip", "apk", "aab", "apks", "xapk", "aar", "jar", "dex", "so",
+            "keystore", "jks", "p12", "pem", "cer", "crt",
+            "pro", "proguard", "aidl", "proto", "smali",
+            "arsc", "bin", "idsig", "prof", "profm",
+        )
         val supported = mimeType.startsWith("image/") ||
             mimeType.startsWith("text/") || mimeType == "application/json" || mimeType == "application/xml" ||
             mimeType == "application/zip" || mimeType == "application/x-zip-compressed" ||
+            mimeType == "application/vnd.android.package-archive" ||
+            mimeType == "application/java-archive" || mimeType == "application/x-java-archive" ||
             mimeType.endsWith("+json") || mimeType.endsWith("+xml") ||
-            extension == "zip" || extension in supportedTextExtensions
+            extension in supportedAndroidExtensions || extension in supportedTextExtensions
         // [FORK-END: fork-zip-attach]
         require(supported) { str(R.string.vm_attachment_unsupported_type) }
         require(declaredSize <= MAX_ATTACHMENT_BYTES || declaredSize < 0) { str(R.string.vm_attachment_too_large, displayName) }
@@ -6992,7 +7000,7 @@ fun clearAgentProviderKind(kind: ProviderKind) {
         const val LOGCAT_GRANT_COMMAND = "adb shell pm grant com.jarves.mh android.permission.READ_LOGS"
         private const val MAX_ATTACHMENTS_PER_MESSAGE = 5
         private const val MAX_PROCESS_OUTPUT_BYTES = 512 * 1024
-        private const val MAX_ATTACHMENT_BYTES = 25L * 1024L * 1024L
+        private const val MAX_ATTACHMENT_BYTES = 100L * 1024L * 1024L
         private const val MAX_UPLOAD_BYTES = 8L * 1024L * 1024L * 1024L
         private const val MAX_IMPORTED_PROJECT_BYTES = 8L * 1024L * 1024L * 1024L
         private const val MAX_IMPORTED_ZIP_ENTRIES = 100_000
