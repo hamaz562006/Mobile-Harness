@@ -539,6 +539,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // [FORK-START: fork-auto-install-apk]
     @Volatile private var runStartedAtMillis: Long = 0L
     @Volatile private var lastAutoPromptedApkKey: String? = null
+    @Volatile private var sawGradleBashInRun: Boolean = false
+    private var autoInstallWatcherJob: kotlinx.coroutines.Job? = null
     // [FORK-END: fork-auto-install-apk]
     private val pendingFollowUps = java.util.ArrayDeque<QueuedFollowUp>()
     @Volatile private var steeringToFollowUp: Boolean = false
@@ -1970,26 +1972,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // [FORK-START: fork-auto-install-apk]
-    private fun maybeAutoInstallFreshApk(project: Project) {
+    private fun tryInstallFreshApk(project: Project, startedAt: Long): Boolean {
+        val projectRoot = findAndroidProjectRoot(projectWorkspaceRoot(project)) ?: return false
+        val candidates = (findDebugApks(projectRoot) + findReleaseApks(projectRoot))
+            .filter { it.isFile && it.length() > 0L && it.lastModified() >= startedAt - 1000L }
+            .distinctBy { it.absolutePath }
+            .sortedByDescending { it.lastModified() }
+        val apk = candidates.firstOrNull() ?: return false
+        val key = "${apk.absolutePath}:${apk.lastModified()}:${apk.length()}"
+        if (key == lastAutoPromptedApkKey) return true
+        val app = getApplication<Application>()
+        @Suppress("DEPRECATION")
+        val archive = app.packageManager.getPackageArchiveInfo(apk.absolutePath, 0) ?: return false
+        if (archive.packageName.isNullOrBlank()) return false
+        lastAutoPromptedApkKey = key
+        refreshAndroidApkInfo()
+        AndroidAppInstaller.install(app, apk)
+        return true
+    }
+
+    private fun maybeAutoInstallFreshApk(project: Project, watchIfPending: Boolean = false) {
         val startedAt = runStartedAtMillis
         if (startedAt <= 0L) return
-        viewModelScope.launch(Dispatchers.IO) {
+        if (watchIfPending && autoInstallWatcherJob?.isActive == true) return
+        autoInstallWatcherJob = viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                val projectRoot = findAndroidProjectRoot(projectWorkspaceRoot(project)) ?: return@launch
-                val candidates = (findDebugApks(projectRoot) + findReleaseApks(projectRoot))
-                    .filter { it.isFile && it.length() > 0L && it.lastModified() >= startedAt - 1000L }
-                    .distinctBy { it.absolutePath }
-                    .sortedByDescending { it.lastModified() }
-                val apk = candidates.firstOrNull() ?: return@launch
-                val key = "${apk.absolutePath}:${apk.lastModified()}:${apk.length()}"
-                if (key == lastAutoPromptedApkKey) return@launch
-                val app = getApplication<Application>()
-                @Suppress("DEPRECATION")
-                val archive = app.packageManager.getPackageArchiveInfo(apk.absolutePath, 0) ?: return@launch
-                if (archive.packageName.isNullOrBlank()) return@launch
-                lastAutoPromptedApkKey = key
-                refreshAndroidApkInfo()
-                AndroidAppInstaller.install(app, apk)
+                if (tryInstallFreshApk(project, startedAt) || !watchIfPending) return@launch
+                // Watch up to 10 minutes for background Gradle builds started by the agent.
+                repeat(150) {
+                    kotlinx.coroutines.delay(4000L)
+                    if (runStartedAtMillis != startedAt) return@launch
+                    if (tryInstallFreshApk(project, startedAt)) return@launch
+                }
             }.onFailure { error ->
                 _state.update { current ->
                     current.copy(toastMessage = error.message ?: str(R.string.vm_installer_start_failed))
@@ -5641,6 +5655,9 @@ fun clearAgentProviderKind(kind: ProviderKind) {
                     } else {
                         null
                     },
+                    // [FORK-START: fork-file-details]
+                    lastModifiedMillis = file.lastModified(),
+                    // [FORK-END: fork-file-details]
                 )
             }
             .sortedWith(compareByDescending<WorkspaceEntry> { it.isDirectory }.thenBy { it.name.lowercase() })
@@ -6255,6 +6272,9 @@ fun clearAgentProviderKind(kind: ProviderKind) {
         failedApiKeyIds.clear()
         // [FORK-START: fork-auto-install-apk]
         runStartedAtMillis = System.currentTimeMillis()
+        sawGradleBashInRun = false
+        autoInstallWatcherJob?.cancel()
+        autoInstallWatcherJob = null
         // [FORK-END: fork-auto-install-apk]
         activeRuntimeRequest = RuntimeRetryRequest(
             runtime = activeRuntime(),
@@ -6703,10 +6723,12 @@ fun clearAgentProviderKind(kind: ProviderKind) {
                 event.summary.contains("assemble", ignoreCase = true) ||
                 event.summary.contains(".apk", ignoreCase = true))
         ) {
-            _state.value.activeProject?.let(::maybeAutoInstallFreshApk)
+            sawGradleBashInRun = true
+            _state.value.activeProject?.let { maybeAutoInstallFreshApk(it, watchIfPending = true) }
         }
         if (event is RuntimeEvent.SessionCompleted) {
-            _state.value.activeProject?.let(::maybeAutoInstallFreshApk)
+            val shouldWatch = sawGradleBashInRun
+            _state.value.activeProject?.let { maybeAutoInstallFreshApk(it, watchIfPending = shouldWatch) }
         }
         // [FORK-END: fork-auto-install-apk]
         // Save every visible reasoning/tool transition, not only assistant text and

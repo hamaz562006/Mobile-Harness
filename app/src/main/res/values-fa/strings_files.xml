@@ -29,4 +29,13 @@
         <item quantity="one">%1$d file uploaded</item>
         <item quantity="other">%1$d files uploaded</item>
     </plurals>
+    <string name="fm_details">جزئیات</string>
+    <string name="fm_detail_name">نام</string>
+    <string name="fm_detail_path">مسیر</string>
+    <string name="fm_detail_type">نوع</string>
+    <string name="fm_detail_type_file">فایل</string>
+    <string name="fm_detail_type_folder">پوشه</string>
+    <string name="fm_detail_size">حجم</string>
+    <string name="fm_detail_modified">تاریخ ساخت / تغییر</string>
+    <string name="fm_detail_unknown">نامشخص</string>
 </resources>

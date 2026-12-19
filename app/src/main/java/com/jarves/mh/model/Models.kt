@@ -309,6 +309,9 @@ data class WorkspaceEntry(
     val sizeBytes: Long = 0,
     /** Null until the directory's direct children have been counted off the UI thread. */
     val childCount: Int? = null,
+    // [FORK-START: fork-file-details]
+    val lastModifiedMillis: Long = 0L,
+    // [FORK-END: fork-file-details]
 )
 
 enum class RiskLevel { SAFE, REVIEW, HIGH }

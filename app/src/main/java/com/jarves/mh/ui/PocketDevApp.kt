@@ -6531,6 +6531,9 @@ private fun FilesTab(
     var expandedDirectories by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var nameDialog by remember { mutableStateOf<FileNameDialog?>(null) }
     var deleteTarget by remember { mutableStateOf<WorkspaceEntry?>(null) }
+    // [FORK-START: fork-file-details]
+    var detailsTarget by remember { mutableStateOf<WorkspaceEntry?>(null) }
+    // [FORK-END: fork-file-details]
     var rootMenuOpen by remember { mutableStateOf(false) }
     LaunchedEffect(files.map { it.path }) {
         val directories = files.asSequence().filter { it.isDirectory }.map { it.path }.toSet()
@@ -6762,6 +6765,13 @@ private fun FilesTab(
                                     onClick = { entryMenuOpen = false; onSaveFileCopy(entry.path) },
                                 )
                             }
+                            // [FORK-START: fork-file-details]
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.fm_details)) },
+                                leadingIcon = { Icon(Icons.Default.Info, null, Modifier.size(18.dp)) },
+                                onClick = { entryMenuOpen = false; detailsTarget = entry },
+                            )
+                            // [FORK-END: fork-file-details]
                             HorizontalDivider()
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.fm_rename)) },
@@ -6800,6 +6810,46 @@ private fun FilesTab(
             }
         }
     }
+
+    // [FORK-START: fork-file-details]
+    detailsTarget?.let { target ->
+        val modifiedText = remember(target.lastModifiedMillis) {
+            if (target.lastModifiedMillis > 0L) {
+                java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault())
+                    .format(java.util.Date(target.lastModifiedMillis))
+            } else {
+                null
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { detailsTarget = null },
+            title = { Text(stringResource(R.string.fm_details)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("${stringResource(R.string.fm_detail_name)}: ${target.name}", fontSize = 13.sp)
+                    Text("${stringResource(R.string.fm_detail_path)}: ${target.path}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        "${stringResource(R.string.fm_detail_type)}: ${stringResource(if (target.isDirectory) R.string.fm_detail_type_folder else R.string.fm_detail_type_file)}",
+                        fontSize = 13.sp,
+                    )
+                    if (!target.isDirectory) {
+                        Text("${stringResource(R.string.fm_detail_size)}: ${formatFileSize(target.sizeBytes)}", fontSize = 13.sp)
+                    }
+                    Text(
+                        "${stringResource(R.string.fm_detail_modified)}: ${modifiedText ?: stringResource(R.string.fm_detail_unknown)}",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { detailsTarget = null }) {
+                    Text(stringResource(android.R.string.ok))
+                }
+            },
+        )
+    }
+    // [FORK-END: fork-file-details]
 
     nameDialog?.let { dialog ->
         var name by remember(dialog) {

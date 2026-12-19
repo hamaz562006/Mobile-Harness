@@ -29,4 +29,13 @@
         <item quantity="one">%1$d file uploaded</item>
         <item quantity="other">%1$d files uploaded</item>
     </plurals>
+    <string name="fm_details">Details</string>
+    <string name="fm_detail_name">Name</string>
+    <string name="fm_detail_path">Path</string>
+    <string name="fm_detail_type">Type</string>
+    <string name="fm_detail_type_file">File</string>
+    <string name="fm_detail_type_folder">Folder</string>
+    <string name="fm_detail_size">Size</string>
+    <string name="fm_detail_modified">Modified</string>
+    <string name="fm_detail_unknown">Unknown</string>
 </resources>
