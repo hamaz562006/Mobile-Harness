@@ -2017,7 +2017,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val norm = prompt.trim()
             .lowercase()
             .replace(Regex("[.!؟?،,]+"), " ")
-            .replace(Regex("\s+"), " ")
+            .replace(Regex("\\s+"), " ")
             .trim()
         if (norm.isBlank() || norm.length > 48) return null
         return when (norm) {
