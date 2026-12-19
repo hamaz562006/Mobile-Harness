@@ -3776,15 +3776,15 @@ fun clearAgentProviderKind(kind: ProviderKind) {
                 live is ModelDiscoveryResult.Success && live.models.isNotEmpty() -> live
                 else -> ModelDiscoveryResult.Success(
                     models = listOf(
-                        DiscoveredModel("deepseek-v4.1-flash", "DeepSeek V4.1 Flash 1214 (Free · Unlimited)"),
-                        DiscoveredModel("particle", "Particle-1 (Free · Unlimited)"),
-                        DiscoveredModel("glm-5.3-flash", "GLM 5.3 Flash (Free · Unlimited)"),
-                        DiscoveredModel("gpt-oss-20b", "GPT-OSS 20B (Free · ~0.2x)"),
-                        DiscoveredModel("hy4-flash", "Hy4 Flash (Free · ~0.2x)"),
-                        DiscoveredModel("ling-3.0-flash", "Ling 3.0 Flash (Free · ~0.1x)"),
-                        DiscoveredModel("ling-3.1-flash", "Ling 3.1 Flash (Free · ~0.3x)"),
-                        DiscoveredModel("qwen3.7-flash", "Qwen 3.7 Flash (Free · ~0.7x)"),
-                        DiscoveredModel("solar-mini-4", "Solar Mini 4 (Free · ~0.3x)"),
+                        com.jarves.mh.network.DiscoveredModel("deepseek-v4.1-flash", "DeepSeek V4.1 Flash 1214 (Free · Unlimited)", isFree = true),
+                        com.jarves.mh.network.DiscoveredModel("particle", "Particle-1 (Free · Unlimited)", isFree = true),
+                        com.jarves.mh.network.DiscoveredModel("glm-5.3-flash", "GLM 5.3 Flash (Free · Unlimited)", isFree = true),
+                        com.jarves.mh.network.DiscoveredModel("gpt-oss-20b", "GPT-OSS 20B (Free · ~0.2x)", isFree = true),
+                        com.jarves.mh.network.DiscoveredModel("hy4-flash", "Hy4 Flash (Free · ~0.2x)", isFree = true),
+                        com.jarves.mh.network.DiscoveredModel("ling-3.0-flash", "Ling 3.0 Flash (Free · ~0.1x)", isFree = true),
+                        com.jarves.mh.network.DiscoveredModel("ling-3.1-flash", "Ling 3.1 Flash (Free · ~0.3x)", isFree = true),
+                        com.jarves.mh.network.DiscoveredModel("qwen3.7-flash", "Qwen 3.7 Flash (Free · ~0.7x)", isFree = true),
+                        com.jarves.mh.network.DiscoveredModel("solar-mini-4", "Solar Mini 4 (Free · ~0.3x)", isFree = true),
                     ),
                     endpoint = "https://inference.freepi.ai/v1",
                 )
