@@ -455,6 +455,7 @@ class AgentProviderPresetTest {
         // [FORK-START: fork-providers-test]
         assertTrue(ProviderKind.FREE_MODELS in DEEPSEEK_HARNESS_PROVIDERS)
         assertTrue(ProviderKind.NINE_ROUTER in DEEPSEEK_HARNESS_PROVIDERS)
+        assertTrue(ProviderKind.FREEPI in DEEPSEEK_HARNESS_PROVIDERS)
         assertEquals(10, DEEPSEEK_HARNESS_PROVIDERS.size)
         // [FORK-END: fork-providers-test]
     }

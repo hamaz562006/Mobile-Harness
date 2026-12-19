@@ -536,6 +536,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var githubAuthJob: kotlinx.coroutines.Job? = null
     @Volatile private var lastOpenedAntigravityAuthUrl: String? = null
     private var activeRuntimeRequest: RuntimeRetryRequest? = null
+    // [FORK-START: fork-auto-install-apk]
+    @Volatile private var runStartedAtMillis: Long = 0L
+    @Volatile private var lastAutoPromptedApkKey: String? = null
+    // [FORK-END: fork-auto-install-apk]
     private val pendingFollowUps = java.util.ArrayDeque<QueuedFollowUp>()
     @Volatile private var steeringToFollowUp: Boolean = false
     private val failedApiKeyIds = mutableSetOf<String>()
@@ -1964,6 +1968,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
+
+    // [FORK-START: fork-auto-install-apk]
+    private fun maybeAutoInstallFreshApk(project: Project) {
+        val startedAt = runStartedAtMillis
+        if (startedAt <= 0L) return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val projectRoot = findAndroidProjectRoot(projectWorkspaceRoot(project)) ?: return@launch
+                val candidates = (findDebugApks(projectRoot) + findReleaseApks(projectRoot))
+                    .filter { it.isFile && it.length() > 0L && it.lastModified() >= startedAt - 1000L }
+                    .distinctBy { it.absolutePath }
+                    .sortedByDescending { it.lastModified() }
+                val apk = candidates.firstOrNull() ?: return@launch
+                val key = "${apk.absolutePath}:${apk.lastModified()}:${apk.length()}"
+                if (key == lastAutoPromptedApkKey) return@launch
+                val app = getApplication<Application>()
+                @Suppress("DEPRECATION")
+                val archive = app.packageManager.getPackageArchiveInfo(apk.absolutePath, 0) ?: return@launch
+                if (archive.packageName.isNullOrBlank()) return@launch
+                lastAutoPromptedApkKey = key
+                refreshAndroidApkInfo()
+                AndroidAppInstaller.install(app, apk)
+            }.onFailure { error ->
+                _state.update { current ->
+                    current.copy(toastMessage = error.message ?: str(R.string.vm_installer_start_failed))
+                }
+            }
+        }
+    }
+    // [FORK-END: fork-auto-install-apk]
 
     fun selectAndroidApk(path: String) {
         val project = _state.value.activeProject ?: return
@@ -3731,6 +3765,32 @@ fun clearAgentProviderKind(kind: ProviderKind) {
                 )
             }
         }
+        // [FORK-START: fork-freepi-models]
+        if (profile.kind == ProviderKind.FREEPI) {
+            val live = providerApi.discoverModels(
+                "https://inference.freepi.ai/v1",
+                key,
+                ProviderProtocol.OPENAI_CHAT,
+            )
+            return when {
+                live is ModelDiscoveryResult.Success && live.models.isNotEmpty() -> live
+                else -> ModelDiscoveryResult.Success(
+                    models = listOf(
+                        DiscoveredModel("deepseek-v4.1-flash", "DeepSeek V4.1 Flash 1214 (Free · Unlimited)"),
+                        DiscoveredModel("particle", "Particle-1 (Free · Unlimited)"),
+                        DiscoveredModel("glm-5.3-flash", "GLM 5.3 Flash (Free · Unlimited)"),
+                        DiscoveredModel("gpt-oss-20b", "GPT-OSS 20B (Free · ~0.2x)"),
+                        DiscoveredModel("hy4-flash", "Hy4 Flash (Free · ~0.2x)"),
+                        DiscoveredModel("ling-3.0-flash", "Ling 3.0 Flash (Free · ~0.1x)"),
+                        DiscoveredModel("ling-3.1-flash", "Ling 3.1 Flash (Free · ~0.3x)"),
+                        DiscoveredModel("qwen3.7-flash", "Qwen 3.7 Flash (Free · ~0.7x)"),
+                        DiscoveredModel("solar-mini-4", "Solar Mini 4 (Free · ~0.3x)"),
+                    ),
+                    endpoint = "https://inference.freepi.ai/v1",
+                )
+            }
+        }
+        // [FORK-END: fork-freepi-models]
         return providerApi.discoverModels(profile.baseUrl, key, providerProtocolForAgent(profile, _state.value.agentKind))
     }
 
@@ -6188,6 +6248,9 @@ fun clearAgentProviderKind(kind: ProviderKind) {
             appendLine("</attached_files>")
         }
         failedApiKeyIds.clear()
+        // [FORK-START: fork-auto-install-apk]
+        runStartedAtMillis = System.currentTimeMillis()
+        // [FORK-END: fork-auto-install-apk]
         activeRuntimeRequest = RuntimeRetryRequest(
             runtime = activeRuntime(),
             project = project,
@@ -6628,6 +6691,19 @@ fun clearAgentProviderKind(kind: ProviderKind) {
             }
             refreshProjectFiles()
         }
+        // [FORK-START: fork-auto-install-apk]
+        if (event is RuntimeEvent.ToolCompleted &&
+            event.toolName.equals("Bash", ignoreCase = true) &&
+            (event.summary.contains("gradle", ignoreCase = true) ||
+                event.summary.contains("assemble", ignoreCase = true) ||
+                event.summary.contains(".apk", ignoreCase = true))
+        ) {
+            _state.value.activeProject?.let(::maybeAutoInstallFreshApk)
+        }
+        if (event is RuntimeEvent.SessionCompleted) {
+            _state.value.activeProject?.let(::maybeAutoInstallFreshApk)
+        }
+        // [FORK-END: fork-auto-install-apk]
         // Save every visible reasoning/tool transition, not only assistant text and
         // final results. If Android kills the process, the last displayed timeline
         // is restored as an interrupted work block rather than disappearing.

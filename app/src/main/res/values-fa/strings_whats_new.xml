@@ -11,6 +11,6 @@
         <item>آیکون چشم برای نمایش و مخفی کردن رمزهای keystore و key.</item>
         <item>انتقال خودکار پروژه به بالای لیست پروژه‌ها پس از باز کردن یا بیلد گرفتن.</item>
         <item>امکانات جدید چت: کپی، ویرایش، حذف، ارسال مجدد هر پیام و پاک کردن کل چت.</item>
-        <item>دیالوگ اجازه دسترسی برای WebFetch/WebSearch، پشتیبانی از پیوست فایل ZIP، حالت RTL اختصاصی چت و پیام تأیید ذخیره Fallbacks (1.0.11.22).</item>
+        <item>افزودن Freepi به لیست ارائه‌دهندگان داخلی (https://inference.freepi.ai با مدل پیش‌فرض deepseek-v4.1-flash) برای Claude Code و DeepSeek Harness (1.0.11.26) — باز شدن خودکار دیالوگ نصب APK پس از بیلد ایجنت و افزودن همه ۹ مدل رایگان Freepi.</item>
     </string-array>
 </resources>
