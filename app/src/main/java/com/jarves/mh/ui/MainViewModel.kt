@@ -540,6 +540,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile private var runStartedAtMillis: Long = 0L
     @Volatile private var lastAutoPromptedApkKey: String? = null
     @Volatile private var sawGradleBashInRun: Boolean = false
+    @Volatile private var handedOffToManualBuildInRun: Boolean = false
     private var autoInstallWatcherJob: kotlinx.coroutines.Job? = null
     // [FORK-END: fork-auto-install-apk]
     private val pendingFollowUps = java.util.ArrayDeque<QueuedFollowUp>()
@@ -1997,18 +1998,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (watchIfPending && autoInstallWatcherJob?.isActive == true) return
         autoInstallWatcherJob = viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                if (tryInstallFreshApk(project, startedAt) || !watchIfPending) return@launch
-                // Watch up to 10 minutes for background Gradle builds started by the agent.
-                repeat(150) {
-                    kotlinx.coroutines.delay(4000L)
-                    if (runStartedAtMillis != startedAt) return@launch
-                    if (tryInstallFreshApk(project, startedAt)) return@launch
+                if (tryInstallFreshApk(project, startedAt)) return@launch
+                if (watchIfPending) {
+                    // Hand off to the app's managed Foreground Service builder + installer
+                    withContext(Dispatchers.Main) {
+                        handoffToManualAndroidBuild(project)
+                    }
                 }
             }.onFailure { error ->
                 _state.update { current ->
                     current.copy(toastMessage = error.message ?: str(R.string.vm_installer_start_failed))
                 }
             }
+        }
+    }
+
+    private fun directAndroidBuildActionForPrompt(prompt: String): AndroidAction? {
+        val norm = prompt.trim()
+            .lowercase()
+            .replace(Regex("[.!؟?،,]+"), " ")
+            .replace(Regex("\s+"), " ")
+            .trim()
+        if (norm.isBlank() || norm.length > 48) return null
+        return when (norm) {
+            "نصب کن", "نصب", "install", "install apk" -> AndroidAction.INSTALL
+            "دوباره بساز", "بساز", "بیلد", "بیلد بگیر", "بیلد کن", "بیلد و نصب",
+            "دوباره بیلد", "دوباره بیلد بگیر", "بیلد و نصب کن", "بساز و نصب کن",
+            "build", "rebuild", "build apk", "build and install", "build and run",
+            "assemble", "assembledebug" -> AndroidAction.BUILD_AND_RUN
+            else -> null
+        }
+    }
+
+    private fun handoffToManualAndroidBuild(project: Project, explicitAction: AndroidAction? = null) {
+        if (_state.value.androidBuildRunning) return
+        if (explicitAction == null && handedOffToManualBuildInRun) return
+        val hasAndroidRoot = runCatching {
+            findAndroidProjectRoot(projectWorkspaceRoot(project)) != null
+        }.getOrDefault(false)
+        if (!hasAndroidRoot) return
+        handedOffToManualBuildInRun = true
+        when {
+            explicitAction == AndroidAction.INSTALL -> performAndroidAction(AndroidAction.INSTALL)
+            _state.value.androidBuildMode == "release" -> performAndroidAction(AndroidAction.BUILD_RELEASE)
+            else -> startAndroidGradleTask("assembleDebug", AndroidAction.BUILD_AND_RUN)
         }
     }
     // [FORK-END: fork-auto-install-apk]
@@ -6191,6 +6224,15 @@ fun clearAgentProviderKind(kind: ProviderKind) {
             _state.update { it.copy(toastMessage = str(R.string.an_wait_terminal_then_send)) }
             return
         }
+        // [FORK-START: fork-auto-install-apk]
+        if (attachments.isEmpty()) {
+            val directAction = directAndroidBuildActionForPrompt(prompt)
+            if (directAction != null && runCatching { findAndroidProjectRoot(projectWorkspaceRoot(project)) != null }.getOrDefault(false)) {
+                handoffToManualAndroidBuild(project, explicitAction = directAction)
+                return
+            }
+        }
+        // [FORK-END: fork-auto-install-apk]
         startPrompt(project, prompt, attachments)
     }
 
@@ -6273,6 +6315,7 @@ fun clearAgentProviderKind(kind: ProviderKind) {
         // [FORK-START: fork-auto-install-apk]
         runStartedAtMillis = System.currentTimeMillis()
         sawGradleBashInRun = false
+        handedOffToManualBuildInRun = false
         autoInstallWatcherJob?.cancel()
         autoInstallWatcherJob = null
         // [FORK-END: fork-auto-install-apk]
@@ -6724,11 +6767,10 @@ fun clearAgentProviderKind(kind: ProviderKind) {
                 event.summary.contains(".apk", ignoreCase = true))
         ) {
             sawGradleBashInRun = true
-            _state.value.activeProject?.let { maybeAutoInstallFreshApk(it, watchIfPending = true) }
         }
         if (event is RuntimeEvent.SessionCompleted) {
-            val shouldWatch = sawGradleBashInRun
-            _state.value.activeProject?.let { maybeAutoInstallFreshApk(it, watchIfPending = shouldWatch) }
+            val shouldHandoff = sawGradleBashInRun
+            _state.value.activeProject?.let { maybeAutoInstallFreshApk(it, watchIfPending = shouldHandoff) }
         }
         // [FORK-END: fork-auto-install-apk]
         // Save every visible reasoning/tool transition, not only assistant text and
