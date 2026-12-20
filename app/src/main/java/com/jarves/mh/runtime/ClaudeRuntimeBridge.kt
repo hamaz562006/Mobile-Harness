@@ -608,16 +608,12 @@ class ClaudeRuntimeBridge(
                 val message = json.optJSONObject("message") ?: return
                 val content = message.optJSONArray("content") ?: return
                 // [FORK-START: fork-custom-endturn-guard]
-                val hadStreamedText = streamedText.isNotEmpty()
-                var sawTextInMessage = false
-                var sawToolUseInMessage = false
                 for (index in 0 until content.length()) {
                     val block = content.optJSONObject(index) ?: continue
                     when (block.optString("type")) {
                         "text" -> {
                             val blockText = block.optString("text")
                             if (blockText.isNotBlank() && blockText != "null") {
-                                sawTextInMessage = true
                                 if (streamedText.isEmpty()) {
                                     eventBus.emit(RuntimeEvent.AssistantDelta(sessionId, blockText))
                                 }
@@ -638,23 +634,15 @@ class ClaudeRuntimeBridge(
                             }
                         }
                         "tool_use" -> {
-                            sawToolUseInMessage = true
                             emitToolStarted(sessionId, block)
                         }
                     }
                 }
                 streamedText.clear()
-                // Some Anthropic-compatible providers omit Claude Code's final
-                // `result` envelope, or stamp `stop_reason: "end_turn"` on an
-                // early thinking-only block before the actual text block arrives.
-                // Only complete early when visible text was produced and no tool call is pending.
-                if (message.optString("stop_reason") == "end_turn" &&
-                    !sawToolUseInMessage &&
-                    (sawTextInMessage || hadStreamedText)
-                ) {
-                    emitCompletedOnce(sessionId)
-                    terminateActiveProcessGracefully()
-                }
+                // Wait for Claude Code's authoritative `result` event (or exit == 0)
+                // instead of terminating on an `assistant` frame: custom gateways often
+                // emit `stop_reason: "end_turn"` on a preamble text or thinking block
+                // right before the CLI executes its tool_use blocks.
                 // [FORK-END: fork-custom-endturn-guard]
             }
             "user" -> {
