@@ -101,18 +101,52 @@ internal class LocalFormatGateway(
                     Log.w(TAG, "Provider returned HTTP ${upstream.first}: ${providerError(upstream.second)}")
                     writeJson(output, upstream.first, errorJson("api_error", providerError(upstream.second)))
                 } else {
-                    val upstreamJson = JSONObject(upstream.second)
-                    val model = anthropic.optString("model", profile.model)
-                    val translated = if (isResponsesApi) fromOpenAiResponses(upstreamJson, model) else fromOpenAi(upstreamJson, model)
-                    if (translated.optJSONArray("content")?.length() == 0) {
-                        val apiLabel = if (isResponsesApi) "Responses" else "Chat Completions"
-                        Log.w(TAG, "Empty $apiLabel response from ${profile.resolvedBaseUrl} for model ${profile.model}")
-                        writeJson(output, 502, errorJson("api_error", "Provider returned an empty $apiLabel response for model ${profile.model}"))
-                    } else if (anthropic.optBoolean("stream", false)) {
-                        writeStream(output, translated)
+                    // [FORK-START: fork-gateway-deep-parse]
+                    val rawBody = upstream.second.trim()
+                    val parsedJson = if (rawBody.startsWith("{")) {
+                        JSONObject(rawBody)
+                    } else if (rawBody.contains("data:")) {
+                        assembleSseToJson(rawBody)
                     } else {
-                        writeJson(output, 200, translated.toString())
+                        JSONObject()
                     }
+                    val unwrapped = parsedJson.optJSONObject("data")?.takeIf {
+                        it.has("choices") || it.has("output") || it.has("content")
+                    } ?: parsedJson
+                    val embeddedError = extractEmbeddedError(unwrapped)
+                    if (embeddedError != null && !unwrapped.has("choices") && !unwrapped.has("output")) {
+                        Log.w(TAG, "Upstream returned HTTP ${upstream.first} with error body: $embeddedError")
+                        writeJson(output, 502, errorJson("api_error", embeddedError))
+                    } else {
+                        val model = anthropic.optString("model", profile.model)
+                        val translated = when {
+                            isResponsesApi && unwrapped.has("output") -> fromOpenAiResponses(unwrapped, model)
+                            !isResponsesApi && unwrapped.has("choices") -> fromOpenAi(unwrapped, model)
+                            unwrapped.has("output") || unwrapped.has("output_text") -> fromOpenAiResponses(unwrapped, model)
+                            unwrapped.has("choices") -> fromOpenAi(unwrapped, model)
+                            unwrapped.optJSONArray("content") != null -> fromAnthropicPassthrough(unwrapped, model)
+                            else -> if (isResponsesApi) fromOpenAiResponses(unwrapped, model) else fromOpenAi(unwrapped, model)
+                        }
+                        if (translated.optJSONArray("content")?.length() == 0) {
+                            val apiLabel = if (isResponsesApi) "Responses" else "Chat Completions"
+                            val finishReason = unwrapped.optJSONArray("choices")?.optJSONObject(0)?.optString("finish_reason").orEmpty()
+                            val keys = unwrapped.keys().asSequence().toList().joinToString(",")
+                            val snippet = rawBody.replace(Regex("\\s+"), " ").take(260)
+                            val detail = buildString {
+                                append("Provider returned an empty $apiLabel response for model ${profile.model}")
+                                if (finishReason.isNotBlank()) append(" [finish_reason=$finishReason]")
+                                if (keys.isNotBlank()) append(" [keys=$keys]")
+                                if (snippet.isNotBlank()) append(" [body=$snippet]")
+                            }
+                            Log.w(TAG, detail)
+                            writeJson(output, 502, errorJson("api_error", detail))
+                        } else if (anthropic.optBoolean("stream", false)) {
+                            writeStream(output, translated)
+                        } else {
+                            writeJson(output, 200, translated.toString())
+                        }
+                    }
+                    // [FORK-END: fork-gateway-deep-parse]
                 }
                 // [FORK-END: fork-gateway-responses]
             }.onFailure { error ->
@@ -199,19 +233,32 @@ internal class LocalFormatGateway(
     }
 
     private fun fromOpenAi(source: JSONObject, model: String): JSONObject {
-        val message = source.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message") ?: JSONObject()
+        val choice = source.optJSONArray("choices")?.optJSONObject(0) ?: JSONObject()
+        val message = choice.optJSONObject("message")
+            ?: choice.optJSONObject("delta")
+            ?: JSONObject()
         val content = JSONArray()
         // [FORK-START: fork-null-text-guard]
         val rawContent = when (val c = message.opt("content")) {
             null, JSONObject.NULL -> ""
             is JSONArray -> contentText(c)
             else -> c.toString().takeUnless { it == "null" }.orEmpty()
+        }.ifBlank {
+            choice.optString("text").takeUnless { it.isBlank() || it == "null" }.orEmpty()
+        }.ifBlank {
+            message.optString("refusal").takeUnless { it.isBlank() || it == "null" }.orEmpty()
         }
-        val calls = message.optJSONArray("tool_calls") ?: JSONArray()
+        val calls = JSONArray()
+        message.optJSONArray("tool_calls")?.let { arr ->
+            for (i in 0 until arr.length()) arr.optJSONObject(i)?.let(calls::put)
+        }
+        if (calls.length() == 0) {
+            message.optJSONObject("function_call")?.let { fn ->
+                calls.put(JSONObject().put("id", "tool_${UUID.randomUUID()}").put("function", fn))
+            }
+        }
         val reasoningFallback = if (rawContent.isBlank() && calls.length() == 0) {
-            message.optString("reasoning_content").takeUnless { it.isBlank() || it == "null" }
-                ?: message.optString("reasoning").takeUnless { it.isBlank() || it == "null" }
-                ?: ""
+            extractReasoningText(message)
         } else ""
         val text = rawContent.ifBlank { reasoningFallback }
         if (text.isNotBlank()) {
@@ -234,6 +281,96 @@ internal class LocalFormatGateway(
             .put("stop_sequence", JSONObject.NULL)
             .put("usage", JSONObject().put("input_tokens", usage.optInt("prompt_tokens")).put("output_tokens", usage.optInt("completion_tokens")))
     }
+
+    // [FORK-START: fork-gateway-deep-parse]
+    private fun extractReasoningText(message: JSONObject): String {
+        for (key in listOf("reasoning_content", "reasoning", "thinking")) {
+            val value = message.opt(key)
+            val extracted = when (value) {
+                is String -> value.takeUnless { it.isBlank() || it == "null" }
+                is JSONArray -> contentText(value).takeIf { it.isNotBlank() }
+                else -> null
+            }
+            if (!extracted.isNullOrBlank()) return extracted
+        }
+        message.optJSONArray("reasoning_details")?.let { details ->
+            val buf = StringBuilder()
+            for (i in 0 until details.length()) {
+                val item = details.optJSONObject(i) ?: continue
+                val t = item.optString("text").takeUnless { it.isBlank() || it == "null" }
+                    ?: item.optString("summary").takeUnless { it.isBlank() || it == "null" }
+                if (!t.isNullOrBlank()) buf.append(t)
+            }
+            if (buf.isNotEmpty()) return buf.toString()
+        }
+        return ""
+    }
+
+    private fun extractEmbeddedError(json: JSONObject): String? {
+        val err = json.opt("error")
+        if (err is JSONObject) {
+            val msg = err.optString("message").takeUnless { it.isBlank() || it == "null" }
+                ?: err.optString("type").takeUnless { it.isBlank() || it == "null" }
+                ?: err.toString().take(300)
+            return msg
+        } else if (err is String && err.isNotBlank() && err != "null") {
+            return err
+        }
+        val code = json.optInt("code", 0)
+        if (code >= 400) {
+            return json.optString("msg").ifBlank { json.optString("message").ifBlank { "Upstream error code $code" } }
+        }
+        return null
+    }
+
+    private fun fromAnthropicPassthrough(source: JSONObject, model: String): JSONObject {
+        val content = JSONArray()
+        var hasToolUse = false
+        val arr = source.optJSONArray("content") ?: JSONArray()
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            when (item.optString("type")) {
+                "text" -> {
+                    val t = item.optString("text").takeUnless { it.isBlank() || it == "null" }
+                    if (t != null) content.put(JSONObject().put("type", "text").put("text", t))
+                }
+                "tool_use" -> {
+                    hasToolUse = true
+                    content.put(item)
+                }
+            }
+        }
+        return buildAnthropicMessage(source, model, content, hasToolUse)
+    }
+
+    private fun assembleSseToJson(sseBody: String): JSONObject {
+        val textBuf = StringBuilder()
+        val reasoningBuf = StringBuilder()
+        for (rawLine in sseBody.lineSequence()) {
+            val line = rawLine.trim()
+            if (!line.startsWith("data:")) continue
+            val data = line.removePrefix("data:").trim()
+            if (data.isBlank() || data == "[DONE]") continue
+            val chunk = runCatching { JSONObject(data) }.getOrNull() ?: continue
+            val choice = chunk.optJSONArray("choices")?.optJSONObject(0)
+            val delta = choice?.optJSONObject("delta") ?: choice?.optJSONObject("message")
+            if (delta != null) {
+                when (val c = delta.opt("content")) {
+                    is String -> if (c != "null") textBuf.append(c)
+                    is JSONArray -> textBuf.append(contentText(c))
+                }
+                val r = extractReasoningText(delta)
+                if (r.isNotBlank()) reasoningBuf.append(r)
+            }
+            if (chunk.optString("type") == "response.output_text.delta") {
+                textBuf.append(chunk.optString("delta"))
+            }
+        }
+        val combined = textBuf.toString().ifBlank { reasoningBuf.toString() }
+        val message = JSONObject().put("role", "assistant").put("content", combined)
+        return JSONObject().put("choices", JSONArray().put(JSONObject().put("message", message)))
+    }
+    // [FORK-END: fork-gateway-deep-parse]
 
     // [FORK-START: fork-gateway-responses]
     private fun toOpenAiResponses(source: JSONObject): JSONObject {
@@ -556,9 +693,17 @@ internal class LocalFormatGateway(
 
     private fun contentText(array: JSONArray): String = buildString {
         for (index in 0 until array.length()) {
-            val item = array.optJSONObject(index) ?: continue
             // [FORK-START: fork-null-text-guard]
-            if (item.optString("type") == "text" && !item.isNull("text")) append(item.optString("text").takeUnless { it == "null" }.orEmpty())
+            val raw = array.opt(index)
+            if (raw is String) {
+                if (raw != "null") append(raw)
+                continue
+            }
+            val item = raw as? JSONObject ?: continue
+            val type = item.optString("type")
+            if (type == "text" || type == "output_text" || type == "input_text" || type.isBlank()) {
+                if (!item.isNull("text")) append(item.optString("text").takeUnless { it == "null" }.orEmpty())
+            }
             // [FORK-END: fork-null-text-guard]
         }
     }
