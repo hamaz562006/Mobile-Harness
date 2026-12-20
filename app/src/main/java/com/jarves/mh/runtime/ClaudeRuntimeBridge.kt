@@ -244,8 +244,10 @@ class ClaudeRuntimeBridge(
                 add("--verbose")
                 add("--model")
                 add(launch.environment["ANTHROPIC_MODEL"] ?: provider.model)
+                // [FORK-START: fork-max-turns]
                 add("--max-turns")
-                add("25")
+                add("100")
+                // [FORK-END: fork-max-turns]
                 addAll(skillSession?.arguments.orEmpty())
             }
             Log.d("ClaudeBridge", "Launching command: $command")
@@ -849,6 +851,20 @@ class ClaudeRuntimeBridge(
         sb.appendLine("PocketDev globally configures Gradle to use the SDK's ARM64 aapt2. Do not use the x86_64 Maven aapt2, investigate its architecture, or add android.aapt2FromMavenOverride to the project.")
         sb.appendLine("Use the installed `gradle` command for Android builds; do not ask the user to install Android Studio, an SDK, Gradle, ADB, or Termux.")
         sb.appendLine("For local servers, give a clear start command and never use a kill command that searches its own command text with pgrep, because it can terminate the terminal itself.")
+        // [FORK-START: fork-response-language]
+        val hasPersian = Regex("[\\u0600-\\u06FF]").let { re ->
+            re.containsMatchIn(currentPrompt) || priorMessages.any { it.fromUser && re.containsMatchIn(it.text) }
+        }
+        val appIsPersian = runCatching {
+            val lang = context.resources.configuration.locales.get(0)?.language.orEmpty()
+            lang.startsWith("fa", ignoreCase = true)
+        }.getOrDefault(false)
+        if (hasPersian || appIsPersian) {
+            sb.appendLine("LANGUAGE RULE: Always write ALL user-facing explanations, progress updates, summaries, and final answers in natural Persian (Farsi), even after reading English code or English tool outputs. Keep code, commands, file paths, and identifiers in English.")
+        } else {
+            sb.appendLine("LANGUAGE RULE: Reply in the same language as the user's message.")
+        }
+        // [FORK-END: fork-response-language]
         sb.appendLine("</project_workspace>")
         sb.appendLine()
         if (priorMessages.isEmpty()) {

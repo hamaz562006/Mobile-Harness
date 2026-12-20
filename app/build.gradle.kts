@@ -125,8 +125,8 @@ android {
         // Keep literal defaults so F-Droid's static manifest parser can detect
         // the tagged release. Gradle properties may still override Play builds.
         // [FORK-START: version]
-        versionCode = forkProperties.getProperty("fork.versionCode")?.toIntOrNull() ?: 99
-        versionName = forkProperties.getProperty("fork.versionName", "1.0.11.45")
+        versionCode = forkProperties.getProperty("fork.versionCode")?.toIntOrNull() ?: 101
+        versionName = forkProperties.getProperty("fork.versionName", "1.0.11.47")
         // [FORK-END: version]
         providers.gradleProperty("appVersionCode").orNull?.toIntOrNull()?.let { versionCode = it }
         providers.gradleProperty("appVersionName").orNull?.let { versionName = it }
