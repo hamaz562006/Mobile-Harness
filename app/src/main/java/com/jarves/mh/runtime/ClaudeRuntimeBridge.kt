@@ -607,12 +607,20 @@ class ClaudeRuntimeBridge(
             "assistant" -> {
                 val message = json.optJSONObject("message") ?: return
                 val content = message.optJSONArray("content") ?: return
+                // [FORK-START: fork-custom-endturn-guard]
+                val hadStreamedText = streamedText.isNotEmpty()
+                var sawTextInMessage = false
+                var sawToolUseInMessage = false
                 for (index in 0 until content.length()) {
                     val block = content.optJSONObject(index) ?: continue
                     when (block.optString("type")) {
-                        "text" -> if (streamedText.isEmpty()) {
-                            block.optString("text").takeIf { it.isNotBlank() && it != "null" }?.let {
-                                eventBus.emit(RuntimeEvent.AssistantDelta(sessionId, it))
+                        "text" -> {
+                            val blockText = block.optString("text")
+                            if (blockText.isNotBlank() && blockText != "null") {
+                                sawTextInMessage = true
+                                if (streamedText.isEmpty()) {
+                                    eventBus.emit(RuntimeEvent.AssistantDelta(sessionId, blockText))
+                                }
                             }
                         }
                         "thinking" -> block.optString("thinking").takeIf(String::isNotBlank)?.let {
@@ -629,17 +637,25 @@ class ClaudeRuntimeBridge(
                                 )
                             }
                         }
-                        "tool_use" -> emitToolStarted(sessionId, block)
+                        "tool_use" -> {
+                            sawToolUseInMessage = true
+                            emitToolStarted(sessionId, block)
+                        }
                     }
                 }
                 streamedText.clear()
                 // Some Anthropic-compatible providers omit Claude Code's final
-                // `result` envelope. An assistant end_turn is still authoritative;
-                // tool_use means the agent must remain active for another turn.
-                if (message.optString("stop_reason") == "end_turn") {
+                // `result` envelope, or stamp `stop_reason: "end_turn"` on an
+                // early thinking-only block before the actual text block arrives.
+                // Only complete early when visible text was produced and no tool call is pending.
+                if (message.optString("stop_reason") == "end_turn" &&
+                    !sawToolUseInMessage &&
+                    (sawTextInMessage || hadStreamedText)
+                ) {
                     emitCompletedOnce(sessionId)
                     terminateActiveProcessGracefully()
                 }
+                // [FORK-END: fork-custom-endturn-guard]
             }
             "user" -> {
                 val content = json.optJSONObject("message")?.optJSONArray("content") ?: return
