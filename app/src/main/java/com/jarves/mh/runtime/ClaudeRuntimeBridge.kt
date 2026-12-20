@@ -850,6 +850,9 @@ class ClaudeRuntimeBridge(
         sb.appendLine("The bundled Maven cache handles the base toolchain; Gradle may download project-specific libraries normally. Set android.useAndroidX=true for AndroidX or Compose projects.")
         sb.appendLine("PocketDev globally configures Gradle to use the SDK's ARM64 aapt2. Do not use the x86_64 Maven aapt2, investigate its architecture, or add android.aapt2FromMavenOverride to the project.")
         sb.appendLine("Use the installed `gradle` command for Android builds; do not ask the user to install Android Studio, an SDK, Gradle, ADB, or Termux.")
+        // [FORK-START: fork-no-bg-build]
+        sb.appendLine("Never run Gradle or compile commands in the background (no `&`, `nohup`, or detached jobs); run them in the foreground or wait until they finish so you can report the real result in the same turn.")
+        // [FORK-END: fork-no-bg-build]
         sb.appendLine("For local servers, give a clear start command and never use a kill command that searches its own command text with pgrep, because it can terminate the terminal itself.")
         // [FORK-START: fork-response-language]
         val hasPersian = Regex("[\\u0600-\\u06FF]").let { re ->

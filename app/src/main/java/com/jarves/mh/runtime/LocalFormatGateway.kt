@@ -184,13 +184,19 @@ internal class LocalFormatGateway(
             .put("max_tokens", source.optInt("max_tokens", 4096))
         if (source.has("temperature")) target.put("temperature", source.get("temperature"))
         val messages = JSONArray()
-        source.opt("system")?.let { system ->
-            val text = when (system) {
+        // [FORK-START: fork-response-language]
+        val langDirective = persianDirectiveIfNeeded(source)
+        val baseSystemChat = source.opt("system")?.let { system ->
+            when (system) {
                 is JSONArray -> contentText(system)
                 else -> system.toString()
             }
-            if (text.isNotBlank()) messages.put(JSONObject().put("role", "system").put("content", text))
+        }.orEmpty()
+        val finalSystemChat = listOf(baseSystemChat.trim(), langDirective).filter { it.isNotBlank() }.joinToString("\n\n")
+        if (finalSystemChat.isNotBlank()) {
+            messages.put(JSONObject().put("role", "system").put("content", finalSystemChat))
         }
+        // [FORK-END: fork-response-language]
         val sourceMessages = source.optJSONArray("messages") ?: JSONArray()
         for (index in 0 until sourceMessages.length()) {
             val message = sourceMessages.getJSONObject(index)
@@ -506,13 +512,19 @@ internal class LocalFormatGateway(
             .put("model", normalizeModel(profile.model))
             .put("stream", true)
             .put("max_output_tokens", requestedMax)
-        source.opt("system")?.let { system ->
-            val text = when (system) {
+        // [FORK-START: fork-response-language]
+        val langDirectiveResp = persianDirectiveIfNeeded(source)
+        val baseSystemResp = source.opt("system")?.let { system ->
+            when (system) {
                 is JSONArray -> contentText(system)
                 else -> system.toString()
             }
-            if (text.isNotBlank()) target.put("instructions", text)
+        }.orEmpty()
+        val finalSystemResp = listOf(baseSystemResp.trim(), langDirectiveResp).filter { it.isNotBlank() }.joinToString("\n\n")
+        if (finalSystemResp.isNotBlank()) {
+            target.put("instructions", finalSystemResp)
         }
+        // [FORK-END: fork-response-language]
         val input = JSONArray()
         val sourceMessages = source.optJSONArray("messages") ?: JSONArray()
         for (index in 0 until sourceMessages.length()) {
@@ -867,6 +879,17 @@ internal class LocalFormatGateway(
             // [FORK-END: fork-null-text-guard]
         }
     }
+
+    // [FORK-START: fork-response-language]
+    private fun persianDirectiveIfNeeded(source: JSONObject): String {
+        val raw = source.optJSONArray("messages")?.toString().orEmpty()
+        return if (Regex("[\\u0600-\\u06FF]").containsMatchIn(raw)) {
+            "CRITICAL LANGUAGE RULE: Always write ALL user-facing explanations, progress updates, summaries, and final answers in natural Persian (Farsi), even after reading English source code, logs, or tool outputs. Keep only code, commands, file paths, and identifiers in English."
+        } else {
+            ""
+        }
+    }
+    // [FORK-END: fork-response-language]
 
     // [FORK-START: fork-context-guard]
     private fun clipToolOutput(raw: String): String {
