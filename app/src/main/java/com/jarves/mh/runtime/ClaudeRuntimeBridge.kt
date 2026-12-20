@@ -667,8 +667,10 @@ class ClaudeRuntimeBridge(
             }
             "result" -> {
                 if (json.optBoolean("is_error")) {
-                    val message = json.optString("result").ifBlank { "Claude Code reported an error" }
+                    // [FORK-START: fork-result-error-detail]
+                    val message = extractClaudeResultError(json)
                     throw IllegalStateException(message)
+                    // [FORK-END: fork-result-error-detail]
                 }
                 // The structured result is Claude Code's authoritative terminal event.
                 // Update the UI immediately instead of waiting for a PRoot/Node wrapper
@@ -765,6 +767,49 @@ class ClaudeRuntimeBridge(
             }
         }
     }
+
+    // [FORK-START: fork-result-error-detail]
+    private fun extractClaudeResultError(json: JSONObject): String {
+        json.optString("result").takeIf { it.isNotBlank() && it != "null" }?.let { return it }
+        json.optJSONArray("errors")?.let { arr ->
+            val items = (0 until arr.length()).mapNotNull { idx ->
+                val raw = arr.opt(idx)
+                when (raw) {
+                    is String -> raw.takeIf { it.isNotBlank() && it != "null" }
+                    is JSONObject -> raw.optString("message").takeIf { it.isNotBlank() && it != "null" }
+                        ?: raw.toString().take(200)
+                    else -> null
+                }
+            }
+            if (items.isNotEmpty()) return items.joinToString(" | ")
+        }
+        val errField = json.opt("error")
+        when (errField) {
+            is JSONObject -> errField.optString("message").takeIf { it.isNotBlank() && it != "null" }?.let { return it }
+            is String -> if (errField.isNotBlank() && errField != "null") return errField
+        }
+        json.optString("message").takeIf { it.isNotBlank() && it != "null" }?.let { return it }
+        val subtype = json.optString("subtype").takeIf { it.isNotBlank() && it != "null" }.orEmpty()
+        val stopReason = json.optString("stop_reason").takeIf { it.isNotBlank() && it != "null" }.orEmpty()
+        val numTurns = json.optInt("num_turns", -1)
+        val details = buildList {
+            if (subtype.isNotBlank()) add("subtype=$subtype")
+            if (stopReason.isNotBlank()) add("stop_reason=$stopReason")
+            if (numTurns >= 0) add("turns=$numTurns")
+        }
+        if (details.isNotEmpty()) {
+            val label = when (subtype) {
+                "error_max_turns" -> "Reached maximum turns"
+                "error_during_execution" -> "Error during execution"
+                "error_max_structured_output_retries" -> "Structured output retries exhausted"
+                else -> "Claude Code reported an error"
+            }
+            return "$label (${details.joinToString(", ")})"
+        }
+        val snippet = sanitizeForDisplay(json.toString()).take(280)
+        return "Claude Code reported an error [$snippet]"
+    }
+    // [FORK-END: fork-result-error-detail]
 
     private fun sanitizeForDisplay(value: String): String {
         return value
