@@ -116,7 +116,8 @@ internal class LocalFormatGateway(
                     val embeddedError = extractEmbeddedError(unwrapped)
                     if (embeddedError != null && !unwrapped.has("choices") && !unwrapped.has("output")) {
                         Log.w(TAG, "Upstream returned HTTP ${upstream.first} with error body: $embeddedError")
-                        writeJson(output, 502, errorJson("api_error", embeddedError))
+                        val apiLabel = if (isResponsesApi) "Responses" else "Chat Completions"
+                        writeJson(output, 502, errorJson("api_error", "$embeddedError [api=$apiLabel, model=${profile.model}]"))
                     } else {
                         val model = anthropic.optString("model", profile.model)
                         val translated = when {
@@ -346,25 +347,53 @@ internal class LocalFormatGateway(
     private fun assembleSseToJson(sseBody: String): JSONObject {
         val textBuf = StringBuilder()
         val reasoningBuf = StringBuilder()
+        var completedResponse: JSONObject? = null
+        var errorMessage: String? = null
         for (rawLine in sseBody.lineSequence()) {
             val line = rawLine.trim()
             if (!line.startsWith("data:")) continue
             val data = line.removePrefix("data:").trim()
             if (data.isBlank() || data == "[DONE]") continue
             val chunk = runCatching { JSONObject(data) }.getOrNull() ?: continue
-            val choice = chunk.optJSONArray("choices")?.optJSONObject(0)
-            val delta = choice?.optJSONObject("delta") ?: choice?.optJSONObject("message")
-            if (delta != null) {
-                when (val c = delta.opt("content")) {
-                    is String -> if (c != "null") textBuf.append(c)
-                    is JSONArray -> textBuf.append(contentText(c))
+            val type = chunk.optString("type")
+            when {
+                type == "response.output_text.delta" -> {
+                    chunk.optString("delta").takeIf { it.isNotEmpty() && it != "null" }?.let(textBuf::append)
                 }
-                val r = extractReasoningText(delta)
-                if (r.isNotBlank()) reasoningBuf.append(r)
+                type.startsWith("response.reasoning") && type.endsWith(".delta") -> {
+                    chunk.optString("delta").takeIf { it.isNotEmpty() && it != "null" }?.let(reasoningBuf::append)
+                }
+                type == "response.completed" -> {
+                    completedResponse = chunk.optJSONObject("response")
+                }
+                type == "response.failed" || type == "response.error" || type == "error" -> {
+                    val r = chunk.optJSONObject("response")
+                    val e = r?.optJSONObject("error") ?: chunk.optJSONObject("error")
+                    errorMessage = e?.optString("message")?.takeIf { it.isNotBlank() && it != "null" }
+                        ?: chunk.optString("message").takeIf { it.isNotBlank() && it != "null" }
+                        ?: data.take(240)
+                }
+                else -> {
+                    val choice = chunk.optJSONArray("choices")?.optJSONObject(0)
+                    val delta = choice?.optJSONObject("delta") ?: choice?.optJSONObject("message")
+                    if (delta != null) {
+                        when (val c = delta.opt("content")) {
+                            is String -> if (c != "null") textBuf.append(c)
+                            is JSONArray -> textBuf.append(contentText(c))
+                        }
+                        val r = extractReasoningText(delta)
+                        if (r.isNotBlank()) reasoningBuf.append(r)
+                    } else if (type.isEmpty()) {
+                        extractEmbeddedError(chunk)?.let { errorMessage = it }
+                    }
+                }
             }
-            if (chunk.optString("type") == "response.output_text.delta") {
-                textBuf.append(chunk.optString("delta"))
-            }
+        }
+        if (errorMessage != null && textBuf.isEmpty() && completedResponse == null) {
+            return JSONObject().put("error", JSONObject().put("message", errorMessage))
+        }
+        if (textBuf.isEmpty() && completedResponse != null) {
+            return completedResponse
         }
         val combined = textBuf.toString().ifBlank { reasoningBuf.toString() }
         val message = JSONObject().put("role", "assistant").put("content", combined)
@@ -374,11 +403,12 @@ internal class LocalFormatGateway(
 
     // [FORK-START: fork-gateway-responses]
     private fun toOpenAiResponses(source: JSONObject): JSONObject {
+        val requestedMax = source.optInt("max_tokens", 4096).coerceAtLeast(256)
+        // Reasoning models (GPT-5/6 family) reject temperature; match FreeLLMRouter and omit it.
         val target = JSONObject()
             .put("model", normalizeModel(profile.model))
-            .put("stream", false)
-            .put("max_output_tokens", source.optInt("max_tokens", 4096))
-        if (source.has("temperature")) target.put("temperature", source.get("temperature"))
+            .put("stream", true)
+            .put("max_output_tokens", requestedMax)
         source.opt("system")?.let { system ->
             val text = when (system) {
                 is JSONArray -> contentText(system)
@@ -574,12 +604,17 @@ internal class LocalFormatGateway(
 
     private fun callUpstreamOnce(upstream: FallbackUpstream, body: JSONObject, useResponses: Boolean = false): Pair<Int, String> {
         // [FORK-START: fork-gateway-responses]
-        val base = upstream.baseUrl.trim().trimEnd('/')
-        val endpoint = if (useResponses) {
-            base.removeSuffix("/responses") + "/responses"
-        } else {
-            base.removeSuffix("/chat/completions") + "/chat/completions"
+        var base = upstream.baseUrl.trim().trimEnd('/')
+        base = base
+            .removeSuffix("/chat/completions")
+            .removeSuffix("/responses")
+            .removeSuffix("/messages")
+            .removeSuffix("/models")
+            .trimEnd('/')
+        if (base.isNotEmpty() && !base.startsWith("http://") && !base.startsWith("https://")) {
+            base = "https://$base"
         }
+        val endpoint = if (useResponses) "$base/responses" else "$base/chat/completions"
         // [FORK-END: fork-gateway-responses]
         if (!com.jarves.mh.network.LocalNetwork.isPlainHttpAllowed(endpoint)) {
             return 400 to errorJson("invalid_request_error", "Plain http:// is only allowed for local network addresses")
@@ -591,6 +626,10 @@ internal class LocalFormatGateway(
             connection.readTimeout = 180_000
             connection.doOutput = true
             connection.setRequestProperty("Content-Type", "application/json")
+            connection.setRequestProperty("User-Agent", "1code-harness/1.0")
+            if (useResponses) {
+                connection.setRequestProperty("Accept", "text/event-stream")
+            }
             val key = upstream.apiKey.trim()
             if (key.isNotBlank() &&
                 !key.equals("keyless", ignoreCase = true) &&

@@ -159,7 +159,8 @@ fun inferredDshApiForUrl(baseUrl: String): String {
     val normalized = baseUrl.trim().trimEnd('/').lowercase(Locale.ROOT)
     return when {
         normalized.endsWith("/responses") -> "openai-responses"
-        "/anthropic" in normalized || "api.anthropic.com" in normalized -> "anthropic-messages"
+        normalized.endsWith("/chat/completions") -> "openai-completions"
+        normalized.endsWith("/messages") || "/anthropic" in normalized || "api.anthropic.com" in normalized -> "anthropic-messages"
         normalized.endsWith("/v1") -> "openai-completions"
         else -> "anthropic-messages"
     }
