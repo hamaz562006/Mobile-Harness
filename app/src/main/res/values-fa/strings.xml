@@ -226,6 +226,7 @@
     <string name="provider_subtitle_openrouter">از کلید API اوپن‌روتر خود استفاده کنید</string>
     <string name="provider_subtitle_deepseek">از کلید API دیپ‌سیک خود استفاده کنید</string>
     <string name="provider_subtitle_anthropic_compatible">اندپوینت سازگار با Anthropic</string>
+    <string name="provider_subtitle_custom_compatible">اندپوینت سازگار با Anthropic یا OpenAI</string>
     <string name="provider_subtitle_opencode">مدل‌ها از طریق gateway اوپن‌کد زن</string>
     <string name="provider_subtitle_nvidia">مدل‌های سازگار با OpenAI میزبانی‌شده توسط NVIDIA</string>
     <string name="provider_subtitle_free_models">استخر رایگان Kilo · بدون کلید API</string>

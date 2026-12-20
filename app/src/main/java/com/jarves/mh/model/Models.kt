@@ -60,7 +60,7 @@ enum class ProviderKind(
         fixedBaseUrl = true,
         fixedProtocol = true,
     ),
-    CUSTOM("Custom API", "Anthropic-compatible endpoint", ProviderProtocol.ANTHROPIC_GATEWAY, "", "", true),
+    CUSTOM("Custom API", "Anthropic or OpenAI-compatible endpoint", ProviderProtocol.ANTHROPIC_GATEWAY, "", "", true),
     /** Local 9Router gateway (OpenAI-compatible) — install/start from Agent → AI provider. */
     NINE_ROUTER(
         "9Router",
@@ -167,6 +167,15 @@ fun inferredDshApiForUrl(baseUrl: String): String {
 
 /** Resolves the protocol DeepSeek Harness will actually use for this saved profile. */
 fun providerProtocolForAgent(profile: ProviderProfile, agent: AgentKind): ProviderProtocol {
+    // [FORK-START: fork-custom-openai]
+    if (profile.kind == ProviderKind.CUSTOM) {
+        return when (profile.dshApi) {
+            "openai-completions" -> ProviderProtocol.OPENAI_CHAT
+            "openai-responses" -> ProviderProtocol.OPENAI_RESPONSES
+            else -> ProviderProtocol.ANTHROPIC_GATEWAY
+        }
+    }
+    // [FORK-END: fork-custom-openai]
     if (agent != AgentKind.DEEPSEEK_HARNESS || profile.kind !in DSH_PROTOCOL_PROVIDERS) {
         return profile.kind.protocol
     }

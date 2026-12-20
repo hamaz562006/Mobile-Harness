@@ -65,7 +65,13 @@ object RuntimeLaunchConfigBuilder {
             "DISABLE_TELEMETRY" to "1",
             "DISABLE_ERROR_REPORTING" to "1",
         )
-        when (profile.kind.protocol) {
+        // [FORK-START: fork-custom-openai]
+        val effectiveProtocol = com.jarves.mh.model.providerProtocolForAgent(
+            profile,
+            com.jarves.mh.model.AgentKind.CLAUDE_CODE,
+        )
+        when (effectiveProtocol) {
+        // [FORK-END: fork-custom-openai]
             com.jarves.mh.model.ProviderProtocol.CLAUDE_LOGIN -> {
                 require(!authToken.isNullOrBlank()) { "Enter a Claude subscription token first" }
                 environment["CLAUDE_CODE_OAUTH_TOKEN"] = authToken
@@ -102,7 +108,7 @@ object RuntimeLaunchConfigBuilder {
             environment["ANTHROPIC_CUSTOM_HEADERS"] = headers.entries.joinToString("\n") { (name, value) -> "$name: $value" }
         }
         val runtimeModel = environment["ANTHROPIC_MODEL"] ?: profile.model
-        if (profile.kind.protocol != com.jarves.mh.model.ProviderProtocol.CLAUDE_LOGIN) {
+        if (effectiveProtocol != com.jarves.mh.model.ProviderProtocol.CLAUDE_LOGIN) {
             environment["ANTHROPIC_DEFAULT_OPUS_MODEL"] = runtimeModel
             environment["ANTHROPIC_DEFAULT_SONNET_MODEL"] = runtimeModel
             environment["ANTHROPIC_DEFAULT_HAIKU_MODEL"] = runtimeModel

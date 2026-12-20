@@ -224,6 +224,7 @@
     <string name="provider_subtitle_openrouter">Use your OpenRouter API key</string>
     <string name="provider_subtitle_deepseek">Use your DeepSeek API key</string>
     <string name="provider_subtitle_anthropic_compatible">Anthropic-compatible endpoint</string>
+    <string name="provider_subtitle_custom_compatible">Anthropic or OpenAI-compatible endpoint</string>
     <string name="provider_subtitle_opencode">Models through the OpenCode Zen gateway</string>
     <string name="provider_subtitle_opencode_go">Models through the OpenCode Go subscription</string>
     <string name="provider_subtitle_nvidia">OpenAI-compatible models hosted by NVIDIA</string>

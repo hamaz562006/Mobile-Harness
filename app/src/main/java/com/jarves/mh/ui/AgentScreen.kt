@@ -1826,10 +1826,14 @@ private fun AgentProviderCard(
                     title = stringResource(if (selectedKind == ProviderKind.CUSTOM) R.string.agent_custom_api_settings else R.string.agent_endpoint_protocol),
                     subtitle = buildString {
                         append(baseUrl.ifBlank { stringResource(R.string.st_base_url_required) })
-                        if (state.agentKind == AgentKind.DEEPSEEK_HARNESS && selectedKind in DSH_PROTOCOL_PROVIDERS) {
+                        // [FORK-START: fork-custom-openai]
+                        if (selectedKind == ProviderKind.CUSTOM ||
+                            (state.agentKind == AgentKind.DEEPSEEK_HARNESS && selectedKind in DSH_PROTOCOL_PROVIDERS)
+                        ) {
                             append(" · ")
-                            append(if (selectedKind.fixedProtocol) defaultDshApiForProvider(selectedKind) else dshApi)
+                            append(if (selectedKind.fixedProtocol) defaultDshApiForProvider(selectedKind) else dshApi.ifBlank { "anthropic-messages" })
                         }
+                        // [FORK-END: fork-custom-openai]
                     },
                     expanded = endpointExpanded,
                     onClick = { endpointExpanded = !endpointExpanded },
@@ -1890,25 +1894,34 @@ private fun AgentProviderCard(
                                 )
                             }
                         }
-                        if (state.agentKind == AgentKind.DEEPSEEK_HARNESS && selectedKind in DSH_PROTOCOL_PROVIDERS && !selectedKind.fixedProtocol) {
+                        // [FORK-START: fork-custom-openai]
+                        if ((selectedKind == ProviderKind.CUSTOM && !selectedKind.fixedProtocol) ||
+                            (state.agentKind == AgentKind.DEEPSEEK_HARNESS && selectedKind in DSH_PROTOCOL_PROVIDERS && !selectedKind.fixedProtocol)
+                        ) {
+                            val protocolOptions = if (state.agentKind == AgentKind.DEEPSEEK_HARNESS) {
+                                listOf("anthropic-messages", "openai-completions", "openai-responses")
+                            } else {
+                                listOf("anthropic-messages", "openai-completions")
+                            }
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 Text(stringResource(R.string.provider_gateway_protocol), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Spacer(Modifier.height(5.dp))
                                 Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f)) {
                                     Column {
-                                        listOf("anthropic-messages", "openai-completions", "openai-responses").forEach { option ->
+                                        protocolOptions.forEach { option ->
                                             Row(
                                                 Modifier.fillMaxWidth().clickable { onDshApi(option) }.padding(horizontal = 12.dp, vertical = 9.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
                                             ) {
                                                 Text(option, Modifier.weight(1f), fontSize = 12.sp, fontFamily = FontFamily.Monospace)
-                                                AgentSelectionDot(dshApi == option)
+                                                AgentSelectionDot(dshApi.ifBlank { "anthropic-messages" } == option)
                                             }
                                         }
                                     }
                                 }
                             }
                         }
+                        // [FORK-END: fork-custom-openai]
                     }
                 }
 
