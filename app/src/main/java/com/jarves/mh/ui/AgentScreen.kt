@@ -1268,6 +1268,10 @@ fun AgentScreen(
                                 },
                                 currentProvider = selectedKind,
                                 currentModels = models,
+                                savedModelsByProvider = configuredProviderKinds.mapNotNull { kind ->
+                                    val savedModel = onLoadProviderKind(kind).model.trim()
+                                    if (savedModel.isNotBlank()) kind to savedModel else null
+                                }.toMap(),
                                 onSave = onSaveFallbackPolicy,
                             )
                         }

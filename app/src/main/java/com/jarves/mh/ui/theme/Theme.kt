@@ -29,7 +29,7 @@ val PocketGreen = Color(0xFF2ECC71)
 val PocketBackground = Color(0xFF0B0F14)
 val PocketSurface = Color(0xFF131821)
 val PocketSurfaceVariant = Color(0xFF1B222D)
-val PocketOutline = Color(0xFF2A3340)
+val PocketOutline = Color(0xFF647084)
 
 private val DarkColors = darkColorScheme(
     primary = Color(0xFFB39DDB),

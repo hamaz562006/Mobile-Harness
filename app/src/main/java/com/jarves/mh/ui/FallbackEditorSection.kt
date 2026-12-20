@@ -25,6 +25,8 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -69,6 +71,7 @@ fun FallbackEditorSection(
     /** Live models for the currently selected provider (used when that kind is configured). */
     currentProvider: ProviderKind,
     currentModels: List<DiscoveredModel>,
+    savedModelsByProvider: Map<ProviderKind, String> = emptyMap(),
     onSave: (FallbackPolicy) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -77,6 +80,12 @@ fun FallbackEditorSection(
     var privacy by rememberSaveable { mutableStateOf(false) }
     var retriesMenu by remember { mutableStateOf(false) }
     var picking by remember { mutableStateOf(false) }
+    val hasChanges = draft != policy
+    val switchColors = SwitchDefaults.colors(
+        uncheckedThumbColor = androidx.compose.ui.graphics.Color(0xFFD5DCE6),
+        uncheckedTrackColor = androidx.compose.ui.graphics.Color(0xFF2B3442),
+        uncheckedBorderColor = androidx.compose.ui.graphics.Color(0xFF6B788D),
+    )
 
     val subtitle = when {
         draft.enabled && draft.targets.isNotEmpty() ->
@@ -139,11 +148,8 @@ fun FallbackEditorSection(
                     )
                     Switch(
                         checked = draft.enabled,
-                        onCheckedChange = {
-                            val next = draft.copy(enabled = it)
-                            draft = next
-                            onSave(next)
-                        },
+                        onCheckedChange = { draft = draft.copy(enabled = it) },
+                        colors = switchColors,
                     )
                 }
 
@@ -177,9 +183,7 @@ fun FallbackEditorSection(
                             Text("#${index + 1}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             IconButton(
                                 onClick = {
-                                    val next = draft.copy(targets = draft.targets.filterIndexed { i, _ -> i != index })
-                                    draft = next
-                                    onSave(next)
+                                    draft = draft.copy(targets = draft.targets.filterIndexed { i, _ -> i != index })
                                 },
                             ) {
                                 Icon(Icons.Default.Delete, stringResource(R.string.fallback_remove), Modifier.size(18.dp))
@@ -214,9 +218,7 @@ fun FallbackEditorSection(
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.fallback_retries_value, count)) },
                                 onClick = {
-                                    val next = draft.copy(retries = count)
-                                    draft = next
-                                    onSave(next)
+                                    draft = draft.copy(retries = count)
                                     retriesMenu = false
                                 },
                             )
@@ -250,19 +252,21 @@ fun FallbackEditorSection(
                         Text(stringResource(R.string.fallback_same_provider), Modifier.weight(1f), fontSize = 13.sp)
                         Switch(
                             checked = draft.sameProviderOnly,
-                            onCheckedChange = {
-                                val next = draft.copy(sameProviderOnly = it)
-                                draft = next
-                                onSave(next)
-                            },
+                            onCheckedChange = { draft = draft.copy(sameProviderOnly = it) },
+                            colors = switchColors,
                         )
                     }
                 }
 
                 Button(
                     onClick = { onSave(draft) },
+                    enabled = hasChanges,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(24.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        disabledContainerColor = androidx.compose.ui.graphics.Color(0xFF3A414C),
+                        disabledContentColor = androidx.compose.ui.graphics.Color(0xFF9AA3B2),
+                    ),
                 ) {
                     Text(stringResource(R.string.fallback_save), fontWeight = FontWeight.SemiBold)
                 }
@@ -275,18 +279,17 @@ fun FallbackEditorSection(
             configuredProviders = configuredProviders,
             currentProvider = currentProvider,
             currentModels = currentModels,
+            savedModelsByProvider = savedModelsByProvider,
             existing = draft.targets,
             onDismiss = { picking = false },
             onPick = { target ->
                 if (draft.targets.none { it.providerId == target.providerId && it.model == target.model } &&
                     draft.targets.size < FallbackPolicy.MAX_TARGETS
                 ) {
-                    val next = draft.copy(
+                    draft = draft.copy(
                         enabled = true,
                         targets = draft.targets + target,
                     )
-                    draft = next
-                    onSave(next)
                 }
                 picking = false
             },
@@ -303,6 +306,7 @@ internal fun fallbackPickerEntries(
     configuredProviders: Set<ProviderKind>,
     currentProvider: ProviderKind,
     currentModels: List<DiscoveredModel>,
+    savedModelsByProvider: Map<ProviderKind, String> = emptyMap(),
 ): List<Pair<ProviderKind, DiscoveredModel>> {
     val kinds = configuredProviders.ifEmpty {
         // First install: Free models is the onboarding default.
@@ -344,15 +348,29 @@ internal fun fallbackPickerEntries(
                     }
                 }
                 // [FORK-END: fork-freepi-models]
-                kind == currentProvider && currentModels.isNotEmpty() -> currentModels
-                kind.defaultModel.isNotBlank() -> listOf(
-                    DiscoveredModel(
-                        id = kind.defaultModel,
-                        displayName = kind.defaultModel,
-                        isFree = false,
-                    ),
-                )
-                else -> emptyList()
+                kind == currentProvider && currentModels.isNotEmpty() -> {
+                    val saved = savedModelsByProvider[kind]?.trim().orEmpty()
+                    if (saved.isNotBlank() && currentModels.none { it.id == saved }) {
+                        listOf(DiscoveredModel(id = saved, displayName = saved, isFree = false)) + currentModels
+                    } else {
+                        currentModels
+                    }
+                }
+                else -> {
+                    val saved = savedModelsByProvider[kind]?.trim().orEmpty()
+                    val fallbackId = saved.ifBlank { kind.defaultModel.trim() }
+                    if (fallbackId.isNotBlank()) {
+                        listOf(
+                            DiscoveredModel(
+                                id = fallbackId,
+                                displayName = fallbackId,
+                                isFree = false,
+                            ),
+                        )
+                    } else {
+                        emptyList()
+                    }
+                }
             }
             models.filter { it.id.isNotBlank() }.forEach { model -> add(kind to model) }
         }
@@ -364,12 +382,13 @@ private fun FallbackModelPickerDialog(
     configuredProviders: Set<ProviderKind>,
     currentProvider: ProviderKind,
     currentModels: List<DiscoveredModel>,
+    savedModelsByProvider: Map<ProviderKind, String>,
     existing: List<FallbackTarget>,
     onDismiss: () -> Unit,
     onPick: (FallbackTarget) -> Unit,
 ) {
-    val entries = remember(configuredProviders, currentProvider, currentModels) {
-        fallbackPickerEntries(configuredProviders, currentProvider, currentModels)
+    val entries = remember(configuredProviders, currentProvider, currentModels, savedModelsByProvider) {
+        fallbackPickerEntries(configuredProviders, currentProvider, currentModels, savedModelsByProvider)
     }
     var selected by remember { mutableStateOf<Pair<ProviderKind, String>?>(null) }
 
