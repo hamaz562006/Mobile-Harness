@@ -223,7 +223,14 @@ class ClaudeRuntimeBridge(
             skillSession = AgentSkillSession.prepare(context, installed, com.jarves.mh.model.AgentKind.CLAUDE_CODE,
                 projectId, workspace, guestWorkspacePath, selectedSkill)
             val request = skillSession?.prompt(prompt, selectedSkill) ?: prompt
-            val contextPrompt = buildContextPrompt(request, conversationHistory, guestWorkspacePath, projectKind)
+            val historyBudget = when (provider.kind) {
+                ProviderKind.CUSTOM,
+                ProviderKind.FREEPI,
+                ProviderKind.FREE_MODELS,
+                ProviderKind.NINE_ROUTER -> MAX_COMPACT_HISTORY_CHARACTERS
+                else -> MAX_CONVERSATION_HISTORY_CHARACTERS
+            }
+            val contextPrompt = buildContextPrompt(request, conversationHistory, guestWorkspacePath, projectKind, historyBudget)
 
             val command = buildList {
                 add(launch.executable)
@@ -768,7 +775,7 @@ class ClaudeRuntimeBridge(
             .take(600)
     }
 
-    private fun buildContextPrompt(currentPrompt: String, history: List<ChatMessage>, guestWorkspacePath: String, projectKind: ProjectKind): String {
+    private fun buildContextPrompt(currentPrompt: String, history: List<ChatMessage>, guestWorkspacePath: String, projectKind: ProjectKind, maxHistoryChars: Int = MAX_CONVERSATION_HISTORY_CHARACTERS): String {
         // Filter out the current prompt (last user message), system greeting, and any error messages
         val priorMessages = history
             .filter { msg ->
@@ -778,7 +785,7 @@ class ClaudeRuntimeBridge(
                 !msg.text.contains("API Error")
             }
             .dropLast(1) // Drop the current prompt which was just added
-            .recentWithinCharacterBudget(MAX_CONVERSATION_HISTORY_CHARACTERS)
+            .recentWithinCharacterBudget(maxHistoryChars)
 
         val sb = StringBuilder()
         sb.appendLine("<project_workspace>")
@@ -1202,7 +1209,10 @@ class ClaudeRuntimeBridge(
         private const val MAX_DIFF_FILE_BYTES = 1_000_000L
         private const val DIFF_CONTEXT_LINES = 3
         private const val FOREGROUND_PROGRESS_MIN_INTERVAL_MS = 750L
-        private const val MAX_CONVERSATION_HISTORY_CHARACTERS = 160_000
+        private const val MAX_CONVERSATION_HISTORY_CHARACTERS = 120_000
+        // [FORK-START: fork-context-guard]
+        private const val MAX_COMPACT_HISTORY_CHARACTERS = 36_000
+        // [FORK-END: fork-context-guard]
         private val IGNORED_DIRECTORY_NAMES = setOf(
             ".claude",
             ".git",

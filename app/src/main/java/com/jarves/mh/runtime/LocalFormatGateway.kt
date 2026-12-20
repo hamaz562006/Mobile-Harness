@@ -214,7 +214,7 @@ internal class LocalFormatGateway(
                     "tool_result" -> toolResults += JSONObject()
                         .put("role", "tool")
                         .put("tool_call_id", part.optString("tool_use_id"))
-                        .put("content", valueText(part.opt("content")))
+                        .put("content", clipToolOutput(valueText(part.opt("content"))))
                 }
             }
             if (text.isNotBlank() || toolCalls.length() > 0) {
@@ -224,7 +224,7 @@ internal class LocalFormatGateway(
             }
             toolResults.forEach(messages::put)
         }
-        target.put("messages", messages)
+        target.put("messages", compactMessagesForContext(messages, MAX_GATEWAY_CONTEXT_CHARS))
         source.optJSONArray("tools")?.let { tools ->
             val converted = JSONArray()
             for (index in 0 until tools.length()) {
@@ -550,7 +550,7 @@ internal class LocalFormatGateway(
                     "tool_result" -> extraItems += JSONObject()
                         .put("type", "function_call_output")
                         .put("call_id", part.optString("tool_use_id"))
-                        .put("output", valueText(part.opt("content")))
+                        .put("output", clipToolOutput(valueText(part.opt("content"))))
                 }
             }
             if (textParts.length() > 0) {
@@ -558,7 +558,7 @@ internal class LocalFormatGateway(
             }
             extraItems.forEach(input::put)
         }
-        target.put("input", input)
+        target.put("input", compactMessagesForContext(input, MAX_GATEWAY_CONTEXT_CHARS))
         source.optJSONArray("tools")?.let { tools ->
             val converted = JSONArray()
             for (index in 0 until tools.length()) {
@@ -868,6 +868,43 @@ internal class LocalFormatGateway(
         }
     }
 
+    // [FORK-START: fork-context-guard]
+    private fun clipToolOutput(raw: String): String {
+        if (raw.length <= MAX_SINGLE_TOOL_OUTPUT_CHARS) return raw
+        val head = raw.take(MAX_SINGLE_TOOL_OUTPUT_CHARS / 2)
+        val tail = raw.takeLast(MAX_SINGLE_TOOL_OUTPUT_CHARS / 2 - 200)
+        return "$head\n...[output truncated: ${raw.length} chars]...\n$tail"
+    }
+
+    private fun compactMessagesForContext(items: JSONArray, maxChars: Int): JSONArray {
+        val total = (0 until items.length()).sumOf { items.optJSONObject(it)?.toString()?.length ?: 0 }
+        if (total <= maxChars || items.length() <= 4) return items
+        val headCount = if (items.optJSONObject(0)?.optString("role") == "system") 1 else 0
+        var used = 0
+        for (i in 0 until headCount) used += items.optJSONObject(i)?.toString()?.length ?: 0
+        val tail = ArrayDeque<JSONObject>()
+        for (i in items.length() - 1 downTo headCount) {
+            val obj = items.optJSONObject(i) ?: continue
+            val len = obj.toString().length
+            if (tail.size >= 2 && used + len > maxChars) break
+            tail.addFirst(obj)
+            used += len
+        }
+        val result = JSONArray()
+        for (i in 0 until headCount) items.optJSONObject(i)?.let(result::put)
+        if (headCount + tail.size < items.length()) {
+            val dropped = items.length() - headCount - tail.size
+            val marker = JSONObject().put("role", "user").put(
+                "content",
+                "[...$dropped earlier message(s) trimmed to fit the model context window...]",
+            )
+            result.put(marker)
+        }
+        tail.forEach(result::put)
+        return result
+    }
+    // [FORK-END: fork-context-guard]
+
     private fun valueText(value: Any?): String = when (value) {
         is String -> value
         is JSONArray -> contentText(value).ifBlank { value.toString() }
@@ -896,5 +933,9 @@ internal class LocalFormatGateway(
         private const val TAG = "LocalFormatGateway"
         const val MAX_REQUEST_BYTES = 8 * 1024 * 1024
         const val SOCKET_TIMEOUT_MS = 30_000
+        // [FORK-START: fork-context-guard]
+        const val MAX_SINGLE_TOOL_OUTPUT_CHARS = 12_000
+        const val MAX_GATEWAY_CONTEXT_CHARS = 90_000
+        // [FORK-END: fork-context-guard]
     }
 }
