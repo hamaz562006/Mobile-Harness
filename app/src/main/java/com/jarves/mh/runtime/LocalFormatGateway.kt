@@ -95,8 +95,13 @@ internal class LocalFormatGateway(
             path.endsWith("/messages") -> runCatching {
                 val anthropic = JSONObject(bodyText)
                 // [FORK-START: fork-gateway-responses]
-                val payload = if (isResponsesApi) toOpenAiResponses(anthropic) else toOpenAi(anthropic)
-                val upstream = callProvider(payload, useResponses = isResponsesApi)
+                val chatPayload = toOpenAi(anthropic)
+                val responsesPayload = if (isResponsesApi) toOpenAiResponses(anthropic) else null
+                val (statusCode, responseBody, usedResponses) = callProvider(
+                    chatBody = chatPayload,
+                    responsesBody = responsesPayload,
+                )
+                val upstream = statusCode to responseBody
                 if (upstream.first !in 200..299) {
                     Log.w(TAG, "Provider returned HTTP ${upstream.first}: ${providerError(upstream.second)}")
                     writeJson(output, upstream.first, errorJson("api_error", providerError(upstream.second)))
@@ -121,12 +126,12 @@ internal class LocalFormatGateway(
                     } else {
                         val model = anthropic.optString("model", profile.model)
                         val translated = when {
-                            isResponsesApi && unwrapped.has("output") -> fromOpenAiResponses(unwrapped, model)
-                            !isResponsesApi && unwrapped.has("choices") -> fromOpenAi(unwrapped, model)
+                            usedResponses && unwrapped.has("output") -> fromOpenAiResponses(unwrapped, model)
+                            !usedResponses && unwrapped.has("choices") -> fromOpenAi(unwrapped, model)
                             unwrapped.has("output") || unwrapped.has("output_text") -> fromOpenAiResponses(unwrapped, model)
                             unwrapped.has("choices") -> fromOpenAi(unwrapped, model)
                             unwrapped.optJSONArray("content") != null -> fromAnthropicPassthrough(unwrapped, model)
-                            else -> if (isResponsesApi) fromOpenAiResponses(unwrapped, model) else fromOpenAi(unwrapped, model)
+                            else -> if (usedResponses) fromOpenAiResponses(unwrapped, model) else fromOpenAi(unwrapped, model)
                         }
                         if (translated.optJSONArray("content")?.length() == 0) {
                             val apiLabel = if (isResponsesApi) "Responses" else "Chat Completions"
@@ -157,7 +162,8 @@ internal class LocalFormatGateway(
                 // OpenAI-compatible clients (e.g. DeepSeek Harness free models) speak
                 // chat/completions directly; still walk the shared Fallbacks chain.
                 val openAi = JSONObject(bodyText)
-                val upstream = callProvider(openAi)
+                val (sc, sb, _) = callProvider(chatBody = openAi, responsesBody = null)
+                val upstream = sc to sb
                 if (upstream.first !in 200..299) {
                     Log.w(TAG, "Provider returned HTTP ${upstream.first}: ${providerError(upstream.second)}")
                     writeJson(output, upstream.first, errorJson("api_error", providerError(upstream.second)))
@@ -547,7 +553,7 @@ internal class LocalFormatGateway(
     }
     // [FORK-END: fork-gateway-responses]
 
-    private fun callProvider(body: JSONObject, useResponses: Boolean = false): Pair<Int, String> {
+    private fun callProvider(chatBody: JSONObject, responsesBody: JSONObject? = null): Triple<Int, String, Boolean> {
         val resolvedBase = when (profile.kind) {
             ProviderKind.FREE_MODELS -> FreeModelCatalog.baseUrlFor(profile.model)
             else -> profile.resolvedBaseUrl.ifBlank { profile.baseUrl }
@@ -576,23 +582,42 @@ internal class LocalFormatGateway(
                 }
             }
         }
-        var last: Pair<Int, String> = 502 to errorJson("api_error", "No upstream attempted")
+        var last: Triple<Int, String, Boolean> = Triple(502, errorJson("api_error", "No upstream attempted"), false)
         for ((index, upstream) in chain.withIndex()) {
+            val useResponses = responsesBody != null && index == 0
+            val activeTemplate = if (useResponses) responsesBody!! else chatBody
             val attempts = if (fallbackEnabled) (fallbackRetries + 1).coerceIn(1, 6) else 1
             var attempt = 0
             while (attempt < attempts) {
                 attempt++
-                val requestBody = JSONObject(body.toString()).put("model", normalizeModel(upstream.model))
-                last = callUpstreamOnce(upstream, requestBody, useResponses = useResponses && index == 0)
-                val code = last.first
+                val requestBody = JSONObject(activeTemplate.toString()).put("model", normalizeModel(upstream.model))
+                val resp = callUpstreamOnce(upstream, requestBody, useResponses = useResponses)
+                val code = resp.first
+                val bodyStr = resp.second
+                last = Triple(code, bodyStr, useResponses)
                 if (code in 200..299) {
-                    if (index > 0) {
-                        Log.i(TAG, "Fallback succeeded with ${upstream.label} after primary failure")
+                    val trimmed = bodyStr.trim()
+                    val embeddedErr = if (trimmed.startsWith("{")) {
+                        runCatching {
+                            val obj = JSONObject(trimmed)
+                            if (!obj.has("choices") && !obj.has("output")) extractEmbeddedError(obj) else null
+                        }.getOrNull()
+                    } else null
+                    if (embeddedErr == null) {
+                        if (index > 0) {
+                            Log.i(TAG, "Fallback succeeded with ${upstream.label} after primary failure")
+                        }
+                        return last
                     }
-                    return last
+                    Log.w(TAG, "Upstream ${upstream.label} returned HTTP $code with embedded error: $embeddedErr")
+                    val quota = isQuotaExhausted(code, embeddedErr)
+                    val temporary = isTemporaryFailure(code, embeddedErr)
+                    if (quota || !fallbackEnabled) break
+                    if (!temporary) break
+                    continue
                 }
-                val quota = isQuotaExhausted(code, last.second)
-                val temporary = isTemporaryFailure(code, last.second)
+                val quota = isQuotaExhausted(code, bodyStr)
+                val temporary = isTemporaryFailure(code, bodyStr)
                 Log.w(TAG, "Upstream ${upstream.label} failed code=$code attempt=$attempt/$attempts quota=$quota temp=$temporary")
                 if (quota) break // switch immediately to next model
                 if (!temporary) break // non-retryable
@@ -655,11 +680,13 @@ internal class LocalFormatGateway(
     }
 
     private fun isQuotaExhausted(code: Int, body: String): Boolean {
-        if (code == 402) return true
-        if (code != 429) return false
+        if (code == 402 || code == 429) return true
         val lower = body.lowercase()
-        return listOf("quota", "insufficient", "billing", "credit", "balance", "limit exceeded", "rate limit exceeded")
-            .any { it in lower }
+        return listOf(
+            "quota", "insufficient", "billing", "credit", "balance",
+            "limit exceeded", "rate limit", "too many requests", "exhausted",
+            "subscription", "model is not supported", "no quota", "out of credits",
+        ).any { it in lower }
     }
 
     private fun isTemporaryFailure(code: Int, body: String): Boolean {

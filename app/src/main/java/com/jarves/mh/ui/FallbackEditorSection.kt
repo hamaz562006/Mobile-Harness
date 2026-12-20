@@ -139,7 +139,11 @@ fun FallbackEditorSection(
                     )
                     Switch(
                         checked = draft.enabled,
-                        onCheckedChange = { draft = draft.copy(enabled = it) },
+                        onCheckedChange = {
+                            val next = draft.copy(enabled = it)
+                            draft = next
+                            onSave(next)
+                        },
                     )
                 }
 
@@ -173,7 +177,9 @@ fun FallbackEditorSection(
                             Text("#${index + 1}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             IconButton(
                                 onClick = {
-                                    draft = draft.copy(targets = draft.targets.filterIndexed { i, _ -> i != index })
+                                    val next = draft.copy(targets = draft.targets.filterIndexed { i, _ -> i != index })
+                                    draft = next
+                                    onSave(next)
                                 },
                             ) {
                                 Icon(Icons.Default.Delete, stringResource(R.string.fallback_remove), Modifier.size(18.dp))
@@ -208,7 +214,9 @@ fun FallbackEditorSection(
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.fallback_retries_value, count)) },
                                 onClick = {
-                                    draft = draft.copy(retries = count)
+                                    val next = draft.copy(retries = count)
+                                    draft = next
+                                    onSave(next)
                                     retriesMenu = false
                                 },
                             )
@@ -242,7 +250,11 @@ fun FallbackEditorSection(
                         Text(stringResource(R.string.fallback_same_provider), Modifier.weight(1f), fontSize = 13.sp)
                         Switch(
                             checked = draft.sameProviderOnly,
-                            onCheckedChange = { draft = draft.copy(sameProviderOnly = it) },
+                            onCheckedChange = {
+                                val next = draft.copy(sameProviderOnly = it)
+                                draft = next
+                                onSave(next)
+                            },
                         )
                     }
                 }
@@ -269,10 +281,12 @@ fun FallbackEditorSection(
                 if (draft.targets.none { it.providerId == target.providerId && it.model == target.model } &&
                     draft.targets.size < FallbackPolicy.MAX_TARGETS
                 ) {
-                    draft = draft.copy(
+                    val next = draft.copy(
                         enabled = true,
                         targets = draft.targets + target,
                     )
+                    draft = next
+                    onSave(next)
                 }
                 picking = false
             },
@@ -299,23 +313,48 @@ internal fun fallbackPickerEntries(
         for (kind in kinds) {
             val models: List<DiscoveredModel> = when {
                 kind == ProviderKind.FREE_MODELS -> {
-                    val liveFree = currentModels.filter {
-                        it.isFree ||
-                            it.id.equals(FreeModelCatalog.DEFAULT_ID, true) ||
-                            it.id.endsWith(":free", true)
+                    val liveFree = if (kind == currentProvider) {
+                        currentModels.filter {
+                            it.isFree ||
+                                it.id.equals(FreeModelCatalog.DEFAULT_ID, true) ||
+                                it.id.endsWith(":free", true)
+                        }
+                    } else {
+                        emptyList()
                     }
                     FreeModelCatalog.mergeLive(liveFree)
                 }
+                // [FORK-START: fork-freepi-models]
+                kind == ProviderKind.FREEPI -> {
+                    val curated = listOf(
+                        DiscoveredModel("deepseek-v4.1-flash", "DeepSeek V4.1 Flash 1214 (Free · Unlimited)", isFree = true),
+                        DiscoveredModel("particle", "Particle-1 (Free · Unlimited)", isFree = true),
+                        DiscoveredModel("glm-5.3-flash", "GLM 5.3 Flash (Free · Unlimited)", isFree = true),
+                        DiscoveredModel("gpt-oss-20b", "GPT-OSS 20B (Free · ~0.2x)", isFree = true),
+                        DiscoveredModel("hy4-flash", "Hy4 Flash (Free · ~0.2x)", isFree = true),
+                        DiscoveredModel("ling-3.0-flash", "Ling 3.0 Flash (Free · ~0.1x)", isFree = true),
+                        DiscoveredModel("ling-3.1-flash", "Ling 3.1 Flash (Free · ~0.3x)", isFree = true),
+                        DiscoveredModel("qwen3.7-flash", "Qwen 3.7 Flash (Free · ~0.7x)", isFree = true),
+                        DiscoveredModel("solar-mini-4", "Solar Mini 4 (Free · ~0.3x)", isFree = true),
+                    )
+                    if (kind == currentProvider && currentModels.isNotEmpty()) {
+                        (curated + currentModels).distinctBy { it.id }
+                    } else {
+                        curated
+                    }
+                }
+                // [FORK-END: fork-freepi-models]
                 kind == currentProvider && currentModels.isNotEmpty() -> currentModels
-                else -> listOf(
+                kind.defaultModel.isNotBlank() -> listOf(
                     DiscoveredModel(
                         id = kind.defaultModel,
                         displayName = kind.defaultModel,
                         isFree = false,
                     ),
                 )
+                else -> emptyList()
             }
-            models.forEach { model -> add(kind to model) }
+            models.filter { it.id.isNotBlank() }.forEach { model -> add(kind to model) }
         }
     }.distinctBy { (kind, model) -> "${kind.name}\u0000${model.id}" }
 }

@@ -2643,11 +2643,14 @@ fun openAndroidIssue(issue: AndroidBuildIssue) {
             }
         }.trim().trimEnd('/')
         if (baseUrl.isBlank()) return null
-        val key = when (kind) {
-            ProviderKind.FREE_MODELS -> vault.get(kind.name).orEmpty().ifBlank { "keyless" }
+        // [FORK-START: fork-fallback-keyless]
+        val allowKeyless = kind == ProviderKind.FREE_MODELS || kind == ProviderKind.CUSTOM || kind == ProviderKind.NINE_ROUTER
+        val key = when {
+            allowKeyless -> vault.get(kind.name).orEmpty().ifBlank { "keyless" }
             else -> vault.get(kind.name).orEmpty()
         }
-        if (kind != ProviderKind.FREE_MODELS && key.isBlank()) return null
+        if (!allowKeyless && key.isBlank()) return null
+        // [FORK-END: fork-fallback-keyless]
         return com.jarves.mh.runtime.FallbackUpstream(
             baseUrl = baseUrl,
             model = model,
