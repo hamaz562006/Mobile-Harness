@@ -2637,6 +2637,9 @@ fun openAndroidIssue(issue: AndroidBuildIssue) {
         if (model.isBlank()) return null
         val baseUrl = when (kind) {
             ProviderKind.FREE_MODELS -> com.jarves.mh.model.FreeModelCatalog.baseUrlFor(model)
+            // [FORK-START: fork-freepi-models]
+            ProviderKind.FREEPI -> "https://inference.freepi.ai/v1"
+            // [FORK-END: fork-freepi-models]
             else -> {
                 val stored = loadProviderKind(kind)
                 stored.baseUrl.ifBlank { kind.defaultBaseUrl }

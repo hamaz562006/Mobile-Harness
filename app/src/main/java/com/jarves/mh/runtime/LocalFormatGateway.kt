@@ -682,7 +682,7 @@ internal class LocalFormatGateway(
             while (attempt < attempts) {
                 attempt++
                 val requestBody = JSONObject(activeTemplate.toString()).put("model", normalizeModel(upstream.model))
-                val resp = callUpstreamOnce(upstream, requestBody, useResponses = useResponses)
+                val resp = callUpstreamOnce(upstream, requestBody, useResponses = useResponses, isPrimary = index == 0)
                 val code = resp.first
                 val bodyStr = resp.second
                 last = Triple(code, bodyStr, useResponses)
@@ -718,7 +718,7 @@ internal class LocalFormatGateway(
         return last
     }
 
-    private fun callUpstreamOnce(upstream: FallbackUpstream, body: JSONObject, useResponses: Boolean = false): Pair<Int, String> {
+    private fun callUpstreamOnce(upstream: FallbackUpstream, body: JSONObject, useResponses: Boolean = false, isPrimary: Boolean = true): Pair<Int, String> {
         // [FORK-START: fork-gateway-responses]
         var base = upstream.baseUrl.trim().trimEnd('/')
         base = base
@@ -729,6 +729,9 @@ internal class LocalFormatGateway(
             .trimEnd('/')
         if (base.isNotEmpty() && !base.startsWith("http://") && !base.startsWith("https://")) {
             base = "https://$base"
+        }
+        if (base.equals("https://inference.freepi.ai", ignoreCase = true)) {
+            base = "https://inference.freepi.ai/v1"
         }
         val endpoint = if (useResponses) "$base/responses" else "$base/chat/completions"
         // [FORK-END: fork-gateway-responses]
@@ -754,7 +757,7 @@ internal class LocalFormatGateway(
                 connection.setRequestProperty("Authorization", "Bearer $key")
             }
             // [FORK-START: fork-gateway-responses]
-            if (profile.kind == ProviderKind.CUSTOM && profile.customHeaders.isNotBlank()) {
+            if (isPrimary && profile.kind == ProviderKind.CUSTOM && profile.customHeaders.isNotBlank()) {
                 parseCustomProviderHeaders(profile.customHeaders)?.forEach { (name, value) ->
                     connection.setRequestProperty(name, value)
                 }
