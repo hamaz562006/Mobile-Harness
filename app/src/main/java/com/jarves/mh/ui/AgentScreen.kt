@@ -1898,11 +1898,7 @@ private fun AgentProviderCard(
                         if ((selectedKind == ProviderKind.CUSTOM && !selectedKind.fixedProtocol) ||
                             (state.agentKind == AgentKind.DEEPSEEK_HARNESS && selectedKind in DSH_PROTOCOL_PROVIDERS && !selectedKind.fixedProtocol)
                         ) {
-                            val protocolOptions = if (state.agentKind == AgentKind.DEEPSEEK_HARNESS) {
-                                listOf("anthropic-messages", "openai-completions", "openai-responses")
-                            } else {
-                                listOf("anthropic-messages", "openai-completions")
-                            }
+                            val protocolOptions = listOf("anthropic-messages", "openai-completions", "openai-responses")
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 Text(stringResource(R.string.provider_gateway_protocol), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Spacer(Modifier.height(5.dp))
