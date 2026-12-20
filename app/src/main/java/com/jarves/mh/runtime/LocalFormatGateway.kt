@@ -353,6 +353,10 @@ internal class LocalFormatGateway(
     private fun assembleSseToJson(sseBody: String): JSONObject {
         val textBuf = StringBuilder()
         val reasoningBuf = StringBuilder()
+        val streamedFunctionCalls = linkedMapOf<String, JSONObject>()
+        val streamedCallArgs = linkedMapOf<String, StringBuilder>()
+        val chatToolCalls = linkedMapOf<Int, JSONObject>()
+        val chatToolArgs = linkedMapOf<Int, StringBuilder>()
         var completedResponse: JSONObject? = null
         var errorMessage: String? = null
         for (rawLine in sseBody.lineSequence()) {
@@ -368,6 +372,25 @@ internal class LocalFormatGateway(
                 }
                 type.startsWith("response.reasoning") && type.endsWith(".delta") -> {
                     chunk.optString("delta").takeIf { it.isNotEmpty() && it != "null" }?.let(reasoningBuf::append)
+                }
+                type == "response.output_item.added" || type == "response.output_item.done" -> {
+                    val item = chunk.optJSONObject("item")
+                    if (item != null && item.optString("type") == "function_call") {
+                        val key = item.optString("id").ifBlank { item.optString("call_id").ifBlank { "idx_${chunk.optInt("output_index", streamedFunctionCalls.size)}" } }
+                        streamedFunctionCalls[key] = JSONObject(item.toString())
+                    }
+                }
+                type == "response.function_call_arguments.delta" -> {
+                    val key = chunk.optString("item_id").ifBlank { "idx_${chunk.optInt("output_index", 0)}" }
+                    val buf = streamedCallArgs.getOrPut(key) { StringBuilder() }
+                    chunk.optString("delta").takeIf { it != "null" }?.let(buf::append)
+                }
+                type == "response.function_call_arguments.done" -> {
+                    val key = chunk.optString("item_id").ifBlank { "idx_${chunk.optInt("output_index", 0)}" }
+                    val fullArgs = chunk.optString("arguments")
+                    if (fullArgs.isNotBlank() && fullArgs != "null") {
+                        streamedCallArgs[key] = StringBuilder(fullArgs)
+                    }
                 }
                 type == "response.completed" -> {
                     completedResponse = chunk.optJSONObject("response")
@@ -389,20 +412,88 @@ internal class LocalFormatGateway(
                         }
                         val r = extractReasoningText(delta)
                         if (r.isNotBlank()) reasoningBuf.append(r)
+                        delta.optJSONArray("tool_calls")?.let { callsArr ->
+                            for (ci in 0 until callsArr.length()) {
+                                val tc = callsArr.optJSONObject(ci) ?: continue
+                                val idx = tc.optInt("index", ci)
+                                val entry = chatToolCalls.getOrPut(idx) {
+                                    JSONObject()
+                                        .put("id", tc.optString("id").ifBlank { "tool_${UUID.randomUUID()}" })
+                                        .put("type", "function")
+                                        .put("function", JSONObject().put("name", "").put("arguments", ""))
+                                }
+                                tc.optString("id").takeIf { it.isNotBlank() }?.let { entry.put("id", it) }
+                                tc.optJSONObject("function")?.let { fn ->
+                                    val targetFn = entry.getJSONObject("function")
+                                    fn.optString("name").takeIf { it.isNotBlank() }?.let { targetFn.put("name", it) }
+                                    fn.optString("arguments").takeIf { it.isNotEmpty() && it != "null" }?.let {
+                                        chatToolArgs.getOrPut(idx) { StringBuilder() }.append(it)
+                                    }
+                                }
+                            }
+                        }
                     } else if (type.isEmpty()) {
                         extractEmbeddedError(chunk)?.let { errorMessage = it }
                     }
                 }
             }
         }
-        if (errorMessage != null && textBuf.isEmpty() && completedResponse == null) {
+        if (errorMessage != null && textBuf.isEmpty() && streamedFunctionCalls.isEmpty() && chatToolCalls.isEmpty() && completedResponse == null) {
             return JSONObject().put("error", JSONObject().put("message", errorMessage))
         }
-        if (textBuf.isEmpty() && completedResponse != null) {
+        // ALWAYS prefer completedResponse (it carries ALL function_call/tool_use items + text + usage!).
+        // Previously checking `textBuf.isEmpty()` discarded every tool call whenever the model wrote a preamble sentence!
+        if (completedResponse != null) {
+            if (textBuf.isNotEmpty() && completedResponse.optString("output_text").isBlank()) {
+                val outArr = completedResponse.optJSONArray("output") ?: JSONArray()
+                val hasMsgText = (0 until outArr.length()).any { i ->
+                    val item = outArr.optJSONObject(i)
+                    item?.optString("type") == "message" &&
+                        (item.optJSONArray("content")?.let { parts ->
+                            (0 until parts.length()).any { j ->
+                                val p = parts.optJSONObject(j)
+                                p?.optString("type") in setOf("output_text", "text") && !p?.optString("text").isNullOrBlank()
+                            }
+                        } == true)
+                }
+                if (!hasMsgText) {
+                    completedResponse.put("output_text", textBuf.toString())
+                }
+            }
             return completedResponse
         }
-        val combined = textBuf.toString().ifBlank { reasoningBuf.toString() }
-        val message = JSONObject().put("role", "assistant").put("content", combined)
+        // Fallback when upstream streamed Responses API items without a final response.completed event.
+        if (streamedFunctionCalls.isNotEmpty()) {
+            val outputArr = JSONArray()
+            if (textBuf.isNotEmpty()) {
+                outputArr.put(
+                    JSONObject().put("type", "message").put("role", "assistant").put(
+                        "content",
+                        JSONArray().put(JSONObject().put("type", "output_text").put("text", textBuf.toString())),
+                    ),
+                )
+            }
+            for ((key, call) in streamedFunctionCalls) {
+                streamedCallArgs[key]?.toString()?.takeIf { it.isNotBlank() }?.let { call.put("arguments", it) }
+                outputArr.put(call)
+            }
+            return JSONObject().put("output", outputArr)
+        }
+        // Fallback for Chat Completions streamed responses (preserving tool_calls!).
+        val message = JSONObject().put("role", "assistant")
+        val combined = textBuf.toString().ifBlank { if (chatToolCalls.isEmpty()) reasoningBuf.toString() else "" }
+        message.put("content", combined)
+        if (chatToolCalls.isNotEmpty()) {
+            val assembledCalls = JSONArray()
+            chatToolCalls.keys.sorted().forEach { idx ->
+                val call = chatToolCalls.getValue(idx)
+                chatToolArgs[idx]?.toString()?.takeIf { it.isNotBlank() }?.let {
+                    call.getJSONObject("function").put("arguments", it)
+                }
+                assembledCalls.put(call)
+            }
+            message.put("tool_calls", assembledCalls)
+        }
         return JSONObject().put("choices", JSONArray().put(JSONObject().put("message", message)))
     }
     // [FORK-END: fork-gateway-deep-parse]
