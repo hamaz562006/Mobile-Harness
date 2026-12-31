@@ -1462,7 +1462,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val fromList = selectedPath?.let { path ->
             stateNow.androidApkList.firstOrNull { it.path == path }
         }
-        val selected = (fromList?.path ?: selectedPath)?.let { File(it) }?.takeIf { it.isFile }
+        // Never fall back to a path outside the active project's APK list (e.g., stale selection from another project).
+        val selected = fromList?.path?.let { File(it) }?.takeIf { it.isFile }
+        if (selected == null && preferredAndroidApkPath != null && fromList == null) {
+            preferredAndroidApkPath = null
+        }
         if (selected != null) {
             beginAndroidInstall(selected, launch, action)
             return
@@ -1603,9 +1607,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 androidBuildFinishedAtMillis = null,
                 androidBuildApkPath = null,
                 androidBuildApkSizeBytes = null,
+                androidApkInfo = if (task == "clean") null else it.androidApkInfo,
+                androidApkList = if (task == "clean") emptyList() else it.androidApkList,
                 toastMessage = null,
             )
         }
+        if (task == "clean") preferredAndroidApkPath = null
         saveAndroidBuildRecord(project.id)
         startAndroidBuildForegroundService(project, task)
         viewModelScope.launch(Dispatchers.IO) {
@@ -1725,8 +1732,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 finishAndroidBuildForegroundService(project, message, failed = false)
                 if (shouldInstallAndRun) {
-                        val preferred = _state.value.androidApkInfo?.path?.let { File(it) }?.takeIf { it.isFile }
-                        beginAndroidInstall(preferred ?: apk!!, launch = true, action = action)
+                        preferredAndroidApkPath = apk!!.absolutePath
+                        beginAndroidInstall(apk, launch = true, action = action)
                     }
             }.onFailure { error ->
                 val cancelled = error is java.util.concurrent.CancellationException || androidBuildStopRequested
@@ -4018,10 +4025,14 @@ fun clearAgentProviderKind(kind: ProviderKind) {
         val activeChat = chats.first()
         val saved = preferences.loadMessages(project.id, activeChat.id)
         val msgs = saved.ifEmpty { listOf(ChatMessage(fromUser = false, text = defaultGreeting())) }
+        preferredAndroidApkPath = null
+        lastAutoPromptedApkKey = null
         val androidBuild = loadAndroidBuildRecord(project.id)
         _state.update {
             it.copy(
                 activeProject = project,
+                androidApkList = emptyList(),
+                androidApkInfo = null,
                 workspaceVisible = true,
                 readOnlyProject = null,
                 readOnlyProjectChats = emptyList(),
